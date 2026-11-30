@@ -25,19 +25,28 @@ globalThis.fetch = async (url, options = {}) => {
 };
 
 const route = await import("../../app/api/bookings/route.js");
+const { createAdminSession } = await import("../../lib/serverAuth.js");
+// These scenarios model signed-in salon accounts; anonymous visitors are covered below.
+const staffCookie = `nail_admin_session=${createAdminSession()}`;
 const request = (bookings) => new Request("https://salon.example.com/api/bookings", {
   method: "POST",
-  headers: { "content-type": "application/json" },
+  headers: { "content-type": "application/json", cookie: staffCookie },
   body: JSON.stringify({ bookings }),
 });
+const GET = () => route.GET(new Request("https://salon.example.com/api/bookings", { headers: { cookie: staffCookie } }));
+
+// Anonymous visitors see busy slots only, and cannot edit existing bookings.
+const anonymousRead = await (await route.GET(new Request("https://salon.example.com/api/bookings"))).json();
+assert.equal(anonymousRead.value.every((item) => !("customer" in item)), true);
+const anonymousEdit = await route.POST(new Request("https://salon.example.com/api/bookings", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ bookings: [{ id: "1", deletedAt: new Date().toISOString() }] }) }));
+assert.equal(anonymousEdit.status, 403);
 
 // Account A loads the old numeric booking ID.
-const firstRead = await (await route.GET()).json();
+const firstRead = await (await GET()).json();
 assert.equal(firstRead.value.length, 1);
 assert.equal(firstRead.value[0].id, "1");
 
 // Account A deletes it through the dedicated authenticated server endpoint.
-const { createAdminSession } = await import("../../lib/serverAuth.js");
 const unauthorizedDelete = await route.DELETE(new Request("https://salon.example.com/api/bookings", {
   method: "DELETE",
   headers: { "content-type": "application/json" },
@@ -61,7 +70,7 @@ assert.equal(deleteResult.syncTasks.find((task) => task.target === "hotpepper").
 assert.equal(deleteResult.value.every((item) => item.pendingSyncActions?.length === 2), true);
 
 // Account B reloads and must receive only the tombstone (hidden by the UI).
-const secondRead = await (await route.GET()).json();
+const secondRead = await (await GET()).json();
 assert.equal(secondRead.value.length, 1);
 assert.equal(secondRead.value.filter((item) => !item.deletedAt).length, 0);
 
@@ -72,8 +81,8 @@ assert.equal(staleWrite.value.filter((item) => !item.deletedAt).length, 0);
 assert.equal(staleWrite.value.every((item) => Boolean(item.deletedAt)), true);
 
 // Both accounts now read exactly the same server state.
-const accountA = await (await route.GET()).json();
-const accountB = await (await route.GET()).json();
+const accountA = await (await GET()).json();
+const accountB = await (await GET()).json();
 assert.deepEqual(accountA.value, accountB.value);
 
 // A new manual booking must be persisted and visible to the next account read.
@@ -83,7 +92,7 @@ assert.equal(createResult.ok, true);
 assert.equal(createResult.value.some((item) => item.id === newBooking.id && !item.deletedAt), true);
 assert.equal(createResult.value.find((item) => item.id === newBooking.id).syncStatus, "partial");
 assert.deepEqual(createResult.syncTasks.map((task) => task.target).sort(), ["hotpepper", "nailie"]);
-const readAfterCreate = await (await route.GET()).json();
+const readAfterCreate = await (await GET()).json();
 assert.equal(readAfterCreate.value.some((item) => item.id === newBooking.id && !item.deletedAt), true);
 
 const movedBooking = { ...newBooking, start: "16:30", end: "18:00" };

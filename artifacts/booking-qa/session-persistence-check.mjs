@@ -11,5 +11,7 @@ for (const [create, cookie, verify] of [[createAdminSession, adminCookie, isAdmi
   assert.ok(header.includes("Secure"));
   assert.equal(verify({ headers: new Headers({ cookie: header.split(";")[0] }) }), true);
 }
-assert.ok(clearAuthCookies().includes("Max-Age=0"));
+assert.ok(clearAuthCookies().length === 3 && clearAuthCookies().every((cookie) => cookie.includes("Max-Age=0")));
+// A staff token must never be accepted under the owner cookie name.
+assert.equal(isOwnerRequest({ headers: new Headers({ cookie: `nail_owner_session=${createStaffSession("staff-1")}` }) }), false);
 console.log("PASS signed login sessions survive browser restart for 30 days and explicit logout clears cookies");

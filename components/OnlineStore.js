@@ -85,14 +85,6 @@ function paymentOptions(settings, fulfillmentType, language = "vi") {
   ].filter(Boolean);
 }
 
-function notifyByEmail(payload) {
-  return fetch("/api/notifications", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  }).catch(() => null);
-}
-
 export default function OnlineStore({
   language: initialLanguage = "vi",
   setLanguage: externalSetLanguage,
@@ -574,11 +566,7 @@ export default function OnlineStore({
       transferBillName: checkout.transferBillName,
     });
     setTrackingId(order.orderNumber);
-    notifyByEmail({
-      to: [checkout.email].filter(Boolean),
-      subject: `Đơn hàng ${order.orderNumber} - Mai Beauty Salon`,
-      html: `<p>Khách hàng: ${escapeHtml(checkout.customer)}</p><p>Sản phẩm: ${escapeHtml(selectedProduct.name)}</p><p>Tổng tiền: ${escapeHtml(money(order.total))}</p>`,
-    });
+    // The order confirmation email is sent by /api/orders on the server.
     setMessage(tr("orderCreated", { order: order.orderNumber }));
     setSelectedProduct(null);
   }

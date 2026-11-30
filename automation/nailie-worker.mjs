@@ -45,6 +45,10 @@ function isLoginPage(page) {
 
 async function tryAutoLogin(page) {
   if (autoLoginAttempts >= maxAutoLoginAttempts) return false;
+  // Only ever type the Nailie password into a Nailie page.
+  let host = "";
+  try { host = new URL(page.url()).hostname.toLowerCase(); } catch {}
+  if (!(host === "nailie.jp" || host.endsWith(".nailie.jp"))) { log(`Nailie auto-login skipped on unexpected host ${host || "(none)"}`); return false; }
   const password = page.locator('input[type="password"]:visible, input[name*="password" i]:visible').first();
   if (!await password.count()) { log("Nailie auto-login: password field not found"); return false; }
   const user = page.locator('input[type="email"]:visible, input[autocomplete="username"]:visible, input[name*="email" i]:visible, input[name*="login" i]:visible, input[name*="username" i]:visible, input[type="text"]:visible').first();

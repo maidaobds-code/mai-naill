@@ -2,6 +2,11 @@ const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY;
 const SETTINGS_KEY = "nail-japan-settings";
 const BUCKET = "mai-beauty-assets";
+const OWNER_ID = String(process.env.CATALOG_OWNER_ID || "00000000-0000-0000-0000-000000000001").trim().replace(/^['"]|['"]$/g, "");
+
+function safeQrPath(path) {
+  return /^[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)+$/.test(path) && !path.split("/").some((part) => part === ".." || part === ".") ? path : "";
+}
 
 function objectPath(url) {
   if (!url || typeof url !== "string") return "";
@@ -15,13 +20,16 @@ function objectPath(url) {
 
 export async function GET() {
   if (!SUPABASE_URL || !SERVICE_ROLE_KEY) return new Response("Supabase server configuration is missing", { status: 503 });
-  const settingsResponse = await fetch(`${SUPABASE_URL}/rest/v1/app_kv?key=eq.${SETTINGS_KEY}&select=value,updated_at&order=updated_at.desc&limit=1`, {
+  // Only the salon's own settings row: any Supabase user can create a row with
+  // this key under their own owner_id, which previously let them swap the
+  // payment QR code shown to customers.
+  const settingsResponse = await fetch(`${SUPABASE_URL}/rest/v1/app_kv?owner_id=eq.${encodeURIComponent(OWNER_ID)}&key=eq.${SETTINGS_KEY}&select=value,updated_at&limit=1`, {
     cache: "no-store",
     headers: { apikey: SERVICE_ROLE_KEY, authorization: `Bearer ${SERVICE_ROLE_KEY}` },
   });
   if (!settingsResponse.ok) return new Response("Cannot load QR settings", { status: 502 });
   const rows = await settingsResponse.json();
-  let path = objectPath(rows?.[0]?.value?.qrImageUrl);
+  let path = safeQrPath(objectPath(rows?.[0]?.value?.qrImageUrl));
   if (!path) {
     const listResponse = await fetch(`${SUPABASE_URL}/storage/v1/object/list/${BUCKET}`, {
       method: "POST",

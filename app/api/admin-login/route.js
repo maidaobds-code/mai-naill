@@ -1,4 +1,5 @@
-import { adminCookie, createAdminSession } from "../../../lib/serverAuth";
+import { adminCookie, createAdminSession, safeEqual } from "../../../lib/serverAuth";
+import { clientIp, rateLimited, tooManyRequests } from "../../../lib/rateLimit";
 
 export async function POST(request) {
   const { email = "", password = "" } = await request.json().catch(() => ({}));
@@ -8,14 +9,17 @@ export async function POST(request) {
   if (!adminUser || !adminPass) {
     return Response.json({ ok: false, message: "Chưa cấu hình ADMIN_USER và ADMIN_PASS trên Vercel." }, { status: 503 });
   }
+  if (rateLimited(`admin:${clientIp(request)}`)) return tooManyRequests();
 
-  const userMatches = email.trim().toLowerCase() === adminUser.trim().toLowerCase();
-  const passMatches = password === adminPass;
+  const userMatches = safeEqual(String(email).trim().toLowerCase(), adminUser.trim().toLowerCase());
+  const passMatches = safeEqual(String(password), adminPass);
   if (!userMatches || !passMatches) {
     return Response.json({ ok: false, message: "Sai tài khoản hoặc mật khẩu admin." }, { status: 401 });
   }
 
-  const sessionToken = createAdminSession();
+  let sessionToken;
+  try { sessionToken = createAdminSession(); }
+  catch { return Response.json({ ok: false, message: "Cần cấu hình ADMIN_SESSION_SECRET (ít nhất 16 ký tự) trên server." }, { status: 503 }); }
   const response = Response.json({
     ok: true,
     account: {

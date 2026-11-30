@@ -20,7 +20,7 @@ const bookingRoute=await import('../../app/api/bookings/route.js');
 const syncRoute=await import('../../app/api/booking-sync/route.js');
 const bulkRoute=await import('../../app/api/staff-schedule/route.js');
 const base={date:'2099-02-01',start:'12:00',end:'13:00',status:'CONFIRMED',source:'direct',service:'Nail'};
-function post(list){return bookingRoute.POST(new Request('https://salon.test/api/bookings',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({bookings:list})}));}
+function post(list){return bookingRoute.POST(new Request('https://salon.test/api/bookings',{method:'POST',headers:{'content-type':'application/json',cookie},body:JSON.stringify({bookings:list})}));}
 let response=await post([{...base,id:'first',customer:'A',assignmentStatus:'PENDING_ASSIGNMENT'},{...base,id:'second',customer:'B',assignmentStatus:'PENDING_ASSIGNMENT'}]);
 assert.equal(response.status,200);let result=await response.json();
 assert.equal(result.value.find(b=>b.id==='first').staffId,'a');assert.equal(result.value.find(b=>b.id==='second').staffId,'b');assert.equal(emails,0,'normal automatic assignments must not send emails');

@@ -439,11 +439,11 @@ export default function Settings({ language = "vi", initialPanel }) {
     event.preventDefault();
     setPasswordMessage("");
     if (
-      passwordForm.next.length < 6 ||
+      passwordForm.next.length < 8 ||
       passwordForm.next !== passwordForm.confirm
     ) {
       setPasswordMessage(
-        "Mật khẩu mới phải đủ 6 ký tự và nhập lại trùng nhau.",
+        "Mật khẩu mới phải đủ 8 ký tự và nhập lại trùng nhau.",
       );
       return;
     }

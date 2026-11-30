@@ -47,12 +47,40 @@ function ensureDataFolders() {
   for (const folder of [dataRoot(), path.join(dataRoot(), "logs"), path.join(dataRoot(), "profiles", "nailie"), path.join(dataRoot(), "profiles", "salonboard"), path.join(dataRoot(), "profiles", "salonboard-v2")]) fs.mkdirSync(folder, { recursive: true });
 }
 
+const WORKER_NAMES = new Set(["nailie", "salonboard"]);
+
+function assertWorkerName(name) {
+  if (!WORKER_NAMES.has(name)) throw new Error("Worker không hợp lệ.");
+  return name;
+}
+
+// The sync secret can download every bot credential from /api/automation-config,
+// so it is stored encrypted with the OS keychain like the platform passwords,
+// and only ever sent over HTTPS.
+function safeMainaillUrl(value) {
+  try {
+    const url = new URL(String(value || ""));
+    const local = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+    return url.protocol === "https:" || (local && url.protocol === "http:") ? url.toString().replace(/\/$/, "") : "";
+  } catch { return ""; }
+}
+
+function decryptSecret(stored) {
+  try { return stored.bookingSyncSecretEncrypted ? safeStorage.decryptString(Buffer.from(stored.bookingSyncSecretEncrypted, "base64")) : String(stored.bookingSyncSecret || ""); }
+  catch { return ""; }
+}
+
 function readConfig() {
   ensureDataFolders();
   try {
     const stored = JSON.parse(fs.readFileSync(configPath(), "utf8"));
     const autoStartBot = Object.hasOwn(stored, "autoStartBot") ? Boolean(stored.autoStartBot) : true;
-    return { ...DEFAULT_CONFIG, ...stored, autoStartBot, startWorkersOnLaunch: autoStartBot, startWithWindows: autoStartBot };
+    const { bookingSyncSecretEncrypted, ...rest } = stored;
+    const config = { ...DEFAULT_CONFIG, ...rest, bookingSyncSecret: decryptSecret(stored), autoStartBot, startWorkersOnLaunch: autoStartBot, startWithWindows: autoStartBot };
+    if (stored.bookingSyncSecret && !bookingSyncSecretEncrypted && safeStorage.isEncryptionAvailable()) {
+      try { saveConfig(config); } catch {}
+    }
+    return config;
   }
   catch { return { ...DEFAULT_CONFIG }; }
 }
@@ -80,17 +108,30 @@ function saveConfig(value) {
   if (requested.clearNailiePassword) requested.nailiePasswordEncrypted = "";
   delete requested.clearSalonboardPassword;
   delete requested.clearNailiePassword;
+  if (typeof requested.bookingSyncSecret === "string") {
+    if (requested.bookingSyncSecret.length) {
+      if (!safeStorage.isEncryptionAvailable()) throw new Error("Windows chưa sẵn sàng mã hóa secret.");
+      requested.bookingSyncSecretEncrypted = safeStorage.encryptString(requested.bookingSyncSecret).toString("base64");
+    } else {
+      requested.bookingSyncSecretEncrypted = "";
+    }
+  }
+  const secret = typeof requested.bookingSyncSecret === "string" ? requested.bookingSyncSecret : decryptSecret(existing);
+  delete requested.bookingSyncSecret;
   const autoStartBot = Object.hasOwn(requested, "autoStartBot") ? Boolean(requested.autoStartBot) : Object.hasOwn(existing, "autoStartBot") ? Boolean(existing.autoStartBot) : true;
-  const config = { ...DEFAULT_CONFIG, ...existing, ...requested, autoStartBot, startWorkersOnLaunch: autoStartBot, startWithWindows: autoStartBot };
-  fs.writeFileSync(configPath(), JSON.stringify(config, null, 2), "utf8");
-  applyStartupSettings(config);
-  return config;
+  const stored = { ...DEFAULT_CONFIG, ...existing, ...requested, autoStartBot, startWorkersOnLaunch: autoStartBot, startWithWindows: autoStartBot };
+  delete stored.bookingSyncSecret;
+  fs.writeFileSync(configPath(), JSON.stringify(stored, null, 2), "utf8");
+  applyStartupSettings(stored);
+  const { bookingSyncSecretEncrypted, ...config } = stored;
+  return { ...config, bookingSyncSecret: secret };
 }
 
 async function fetchAutomationConfig() {
   const config = readConfig();
-  const base = String(config.mainaillUrl || "").replace(/\/$/, "");
-  if (!base || !config.bookingSyncSecret) throw new Error("Thiếu địa chỉ Mainaill hoặc Booking sync secret");
+  const base = safeMainaillUrl(config.mainaillUrl);
+  if (!base) throw new Error("Địa chỉ Mainaill phải dùng https://");
+  if (!config.bookingSyncSecret) throw new Error("Thiếu địa chỉ Mainaill hoặc Booking sync secret");
   const response = await fetch(`${base}/api/automation-config`, { headers: { authorization: `Bearer ${config.bookingSyncSecret}` }, cache: "no-store" });
   const result = await response.json().catch(() => ({}));
   if (!response.ok || !result.ok) throw new Error(result.message || `Mainaill trả về HTTP ${response.status}`);
@@ -99,7 +140,7 @@ async function fetchAutomationConfig() {
 }
 
 function scriptPath(name) {
-  return path.join(app.getAppPath(), "automation", `${name}-worker.mjs`);
+  return path.join(app.getAppPath(), "automation", `${assertWorkerName(name)}-worker.mjs`);
 }
 
 function randomPollMs(config) {
@@ -110,7 +151,7 @@ function randomPollMs(config) {
 
 function workerEnvironment(name, config) {
   const bundledBrowsers = app.isPackaged ? path.join(process.resourcesPath, "playwright-browsers") : path.join(app.getAppPath(), "vendor", "playwright-browsers");
-  const common = { ...process.env, ELECTRON_RUN_AS_NODE: "1", PLAYWRIGHT_BROWSERS_PATH: bundledBrowsers, MAINAILL_URL: config.mainaillUrl, BOOKING_SYNC_SECRET: config.bookingSyncSecret };
+  const common = { ...process.env, ELECTRON_RUN_AS_NODE: "1", PLAYWRIGHT_BROWSERS_PATH: bundledBrowsers, MAINAILL_URL: safeMainaillUrl(config.mainaillUrl), BOOKING_SYNC_SECRET: config.bookingSyncSecret };
   if (name === "nailie") return {
     ...common,
     NAILIE_PROFILE_DIR: path.join(dataRoot(), "profiles", "nailie"),
@@ -203,8 +244,11 @@ function createWindow() {
     minWidth: 860,
     minHeight: 640,
     title: "Mainaill Bot Manager",
-    webPreferences: { preload: path.join(__dirname, "preload.cjs"), contextIsolation: true, nodeIntegration: false },
+    webPreferences: { preload: path.join(__dirname, "preload.cjs"), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
+  // The setup page is local; never let it navigate or open new windows.
+  mainWindow.webContents.on("will-navigate", (event) => event.preventDefault());
+  mainWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   mainWindow.loadFile(path.join(__dirname, "setup.html"));
   mainWindow.on("closed", () => { mainWindow = null; });
 }
@@ -218,9 +262,13 @@ ipcMain.handle("app:version", () => app.getVersion());
 ipcMain.handle("config:save", (_event, value) => publicConfig(saveConfig(value)));
 ipcMain.handle("mapping:refresh", async () => { const result = await fetchAutomationConfig(); return { ...result, config: publicConfig(result.config) }; });
 ipcMain.handle("workers:get", () => Object.fromEntries(["nailie", "salonboard"].map((name) => [name, { running: Boolean(workers.get(name)), pid: workers.get(name)?.pid || null }])));
-ipcMain.handle("workers:start", async (_event, name) => { await startWorker(name); return true; });
-ipcMain.handle("workers:stop", (_event, name) => { stopWorker(name); return true; });
-ipcMain.handle("mainaill:open", () => shell.openExternal(readConfig().mainaillUrl));
+ipcMain.handle("workers:start", async (_event, name) => { await startWorker(assertWorkerName(name)); return true; });
+ipcMain.handle("workers:stop", (_event, name) => { stopWorker(assertWorkerName(name)); return true; });
+ipcMain.handle("mainaill:open", () => {
+  const url = safeMainaillUrl(readConfig().mainaillUrl);
+  if (!url) throw new Error("Địa chỉ Mainaill phải dùng https://");
+  return shell.openExternal(url);
+});
 ipcMain.handle("logs:open", () => shell.openPath(path.join(dataRoot(), "logs")));
 
 app.whenReady().then(() => {

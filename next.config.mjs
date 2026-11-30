@@ -9,7 +9,10 @@ const nextConfig = {
       { key: "X-Frame-Options", value: "DENY" },
       { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
       { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=()" },
-      { key: "Content-Security-Policy", value: "default-src 'self'; img-src 'self' data: https:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https:; connect-src 'self' https:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'" },
+      { key: "Strict-Transport-Security", value: "max-age=63072000; includeSubDomains" },
+      // 'unsafe-eval' is only needed by the Next.js dev server; scripts are
+      // limited to this origin instead of any https: host.
+      { key: "Content-Security-Policy", value: `default-src 'self'; img-src 'self' data: blob: https:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'${process.env.NODE_ENV === "production" ? "" : " 'unsafe-eval'"}; connect-src 'self' https:; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'` },
     ] }];
   },
   transpilePackages: ["star-io10-web"],

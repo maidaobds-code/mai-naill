@@ -19,3 +19,9 @@ pnpm-debug.log*
 
 .DS_Store
 Thumbs.db
+
+# Bot worker runtime data (login profiles, logs)
+automation/runtime/
+automation/logs/
+runtime/
+logs/

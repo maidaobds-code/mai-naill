@@ -1,10 +1,11 @@
 import { appointmentConfirmationEmail } from "../../../lib/appointmentEmail.js";
 import { autoAssignBooking } from "../../../lib/autoAssignment.js";
 import { salonCapacityState } from "../../../lib/salonCapacity.js";
-import { createBookingAssignmentToken, createBookingCancellationToken } from "../../../lib/bookingAssignmentToken.js";
+import { createBookingAssignmentToken, createBookingCancellationToken, createBookingChangeToken } from "../../../lib/bookingAssignmentToken.js";
 import { overallSyncStatus, providerSyncState, syncTaskId } from "../../../lib/bookingSync.js";
 import { managementEmails, sendEmail } from "../../../lib/serverEmail.js";
-import { isAdminRequest, isOwnerRequest, isStaffRequest } from "../../../lib/serverAuth.js";
+import { isSalonMemberRequest, safeEqual } from "../../../lib/serverAuth.js";
+import { cleanText, isStrongToken, requestTokens } from "../../../lib/publicAccess.js";
 import { salonSettings, serviceCatalog, staffCatalog } from "../../../lib/serverEmail.js";
 import { nailieCapacityTask } from "../../../lib/salonCapacity.js";
 import { escapeHtml, publicOrigin } from "../../../lib/webText.js";
@@ -14,6 +15,55 @@ const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY;
 const OWNER_ID = String(process.env.CATALOG_OWNER_ID || "00000000-0000-0000-0000-000000000001").trim().replace(/^['\"]|['\"]$/g, "");
 const BOOKINGS_KEY = "nail-japan-bookings";
+const TOKEN_HEADER = "x-booking-tokens";
+const PUBLIC_FIELDS = ["id", "date", "day", "start", "end", "staff", "staffId", "status", "assignmentStatus", "deletedAt", "source"];
+const CUSTOMER_FIELDS = ["id", "day", "date", "language", "customerAccountId", "start", "end", "customer", "phone", "email", "marketingConsent", "service", "staff", "staffId", "staffDisplayName", "designationFee", "requestedStaff", "requestedStaffId", "origin", "price", "commissionRule", "accessToken"];
+
+function cronRequest(request) {
+  const secret = process.env.CRON_SECRET;
+  return Boolean(secret && safeEqual(request.headers.get("authorization") || "", `Bearer ${secret}`));
+}
+
+function ownsBooking(booking, tokens) {
+  return Boolean(booking?.accessToken && [...tokens].some((token) => safeEqual(token, booking.accessToken)));
+}
+
+// Anonymous visitors only need busy slots to render availability. Customer
+// details are returned only for bookings whose access token the browser holds.
+function publicBookings(list, tokens) {
+  return list.map((booking) => {
+    if (ownsBooking(booking, tokens)) {
+      const { pendingSyncActions, providerSync, ...own } = booking;
+      return own;
+    }
+    return Object.fromEntries(PUBLIC_FIELDS.filter((key) => key in booking).map((key) => [key, booking[key]]));
+  });
+}
+
+function validTime(value) { return typeof value === "string" && /^\d{2}:\d{2}$/.test(value); }
+function validDate(value) { return typeof value === "string" && /^\d{4}[-/]\d{2}[-/]\d{2}$/.test(value); }
+
+function customerBooking(raw, staff) {
+  if (!raw?.id || !/^[A-Za-z0-9_-]{1,80}$/.test(String(raw.id)) || !isStrongToken(raw.accessToken) || !validDate(raw.date) || !validTime(raw.start) || !validTime(raw.end) || minutes(raw.start) >= minutes(raw.end)) return null;
+  const clean = Object.fromEntries(CUSTOMER_FIELDS.filter((key) => key in raw).map((key) => [key, typeof raw[key] === "string" ? cleanText(raw[key], key === "service" ? 500 : 200) : raw[key]]));
+  const member = raw.staffId ? staff.find((item) => String(item.id) === String(raw.staffId)) : null;
+  if (raw.staffId && !member) return null;
+  return {
+    ...clean,
+    id: String(raw.id),
+    price: Math.max(0, Number(raw.price) || 0),
+    designationFee: Math.max(0, Number(raw.designationFee) || 0),
+    marketingConsent: Boolean(raw.marketingConsent),
+    staff: member ? member.name : "Chưa phân công",
+    staffId: member ? member.id : "",
+    staffEmail: member?.email || "",
+    source: "direct",
+    status: "CONFIRMED",
+    draft: false,
+    assignmentStatus: member ? "ASSIGNED" : "PENDING_ASSIGNMENT",
+    approvalStatus: "PENDING_OWNER_CONFIRMATION",
+  };
+}
 
 async function supabaseRest(path, options = {}) {
   if (!SUPABASE_URL || !SERVICE_ROLE_KEY) throw new Error("Supabase server configuration is missing");
@@ -109,7 +159,7 @@ async function notifyManagementForAssignment(request, booking) {
   return sendEmail({ to: recipients, subject, text, html });
 }
 
-export async function GET() {
+export async function GET(request) {
   try {
     const rows = await supabaseRest(`app_kv?owner_id=eq.${OWNER_ID}&key=eq.${BOOKINGS_KEY}&select=value&limit=1`);
     const rawValue = Array.isArray(rows?.[0]?.value) ? rows[0].value : [];
@@ -117,15 +167,15 @@ export async function GET() {
     if (value.length !== rawValue.length) {
       await supabaseRest("app_kv?on_conflict=owner_id,key", { method: "POST", headers: { prefer: "resolution=merge-duplicates" }, body: JSON.stringify([{ owner_id: OWNER_ID, key: BOOKINGS_KEY, value, updated_at: new Date().toISOString() }]) });
     }
-    return Response.json({ ok: true, value }, { headers: { "Cache-Control": "no-store, max-age=0" } });
+    const visible = isSalonMemberRequest(request) || cronRequest(request) ? value : publicBookings(value, requestTokens(request, TOKEN_HEADER));
+    return Response.json({ ok: true, value: visible }, { headers: { "Cache-Control": "no-store, max-age=0" } });
   } catch { return Response.json({ ok: false, value: [], message: "Không thể đọc lịch hẹn." }, { status: 500 }); }
 }
 
 export async function POST(request) {
   const body = await request.json().catch(() => ({}));
   if (Array.isArray(body.emailMarkers)) {
-    const secret = process.env.CRON_SECRET;
-    if (!secret || request.headers.get("authorization") !== `Bearer ${secret}`) return Response.json({ ok: false, message: "Unauthorized" }, { status: 401 });
+    if (!cronRequest(request)) return Response.json({ ok: false, message: "Unauthorized" }, { status: 401 });
     try {
       const rows = await supabaseRest(`app_kv?owner_id=eq.${OWNER_ID}&key=eq.${BOOKINGS_KEY}&select=value&limit=1`);
       const markers = new Map(body.emailMarkers.filter((item) => item?.id).map((item) => [String(item.id), item]));
@@ -139,15 +189,36 @@ export async function POST(request) {
     } catch { return Response.json({ ok: false, message: "Không lưu được trạng thái email." }, { status: 500 }); }
   }
   if (!Array.isArray(body.bookings)) return Response.json({ ok: false, message: "Invalid bookings" }, { status: 400 });
+  const member = isSalonMemberRequest(request);
   try {
     const currentRows = await supabaseRest(`app_kv?owner_id=eq.${OWNER_ID}&key=eq.${BOOKINGS_KEY}&select=value&limit=1`);
     const current = compactBookings(currentRows?.[0]?.value);
     const [staff, settings, services] = await Promise.all([staffCatalog(), salonSettings(), serviceCatalog()]);
-    const submittedRaw = compactBookings(body.bookings);
+    let submittedRaw;
+    if (member) {
+      // Never let a stale staff client drop a customer's access token.
+      submittedRaw = compactBookings(body.bookings).map((item) => {
+        const previous = current.find((saved) => saved.id === item.id);
+        return previous?.accessToken && !item.accessToken ? { ...item, accessToken: previous.accessToken } : item;
+      });
+    } else {
+      // Anonymous customers may only create new online bookings. They cannot
+      // edit, delete, restore or re-route existing bookings.
+      if (body.bookings.length > 3) return Response.json({ ok: false, message: "Invalid bookings" }, { status: 400 });
+      submittedRaw = [];
+      for (const raw of body.bookings) {
+        if (current.some((saved) => String(saved.id) === String(raw?.id))) return Response.json({ ok: false, message: "Không có quyền sửa lịch hẹn này." }, { status: 403 });
+        const booking = customerBooking(raw, staff);
+        if (!booking) return Response.json({ ok: false, message: "Dữ liệu lịch hẹn không hợp lệ." }, { status: 400 });
+        submittedRaw.push(booking);
+      }
+    }
+    const requestTokenSet = requestTokens(request, TOKEN_HEADER);
+    for (const item of submittedRaw) if (!member && item.accessToken) requestTokenSet.add(item.accessToken);
     // Customer bookings are limited by account, email or phone for the whole
     // day. Cancelled and deleted rows still count, so cancellation cannot be
     // used to immediately place a second online reservation.
-    if (!isAdminRequest(request) && !isOwnerRequest(request) && !isStaffRequest(request)) {
+    if (!member) {
       const newDirect = submittedRaw.filter((item) => !current.some((saved) => saved.id === item.id) && String(item.source || "direct").toLowerCase() === "direct" && !item.deletedAt);
       const seen = [...current];
       for (const item of newDirect) {
@@ -261,17 +332,22 @@ export async function POST(request) {
     const notifications = await Promise.all(newOnlineBookings.filter(isPendingAssignment).map((booking) => notifyManagementForAssignment(request, booking).catch((error) => ({ ok: false, reason: error.message }))));
     const customerNotifications=await Promise.all(newOnlineBookings.filter(booking=>booking.assignmentStatus === "ASSIGNED" && booking.email).map(async booking=>{
       try {
-        const origin=publicOrigin(request);const token=createBookingAssignmentToken(booking.id);const cancel=createBookingCancellationToken(booking.id);
+        const origin=publicOrigin(request);const token=createBookingChangeToken(booking.id);const cancel=createBookingCancellationToken(booking.id);
         const confirmation=appointmentConfirmationEmail({booking,settings,language:booking.language||"en",bookingUrl:`${origin}/booking?appointment=${encodeURIComponent(booking.id)}`,changeUrl:`${origin}/assign-booking?token=${encodeURIComponent(token)}`,cancelUrl:`${origin}/cancel-booking?token=${encodeURIComponent(cancel)}`});
         return await sendEmail({to:booking.email,...confirmation});
       }catch(error){return {ok:false,reason:error.message};}
     }));
-    return Response.json({ ok: true, value: rows?.[0]?.value || mergedWithTasks, assignmentNotifications: notifications, customerNotifications, syncTasks: identifiedSyncTasks });
+    const savedValue = rows?.[0]?.value || mergedWithTasks;
+    if (!member) {
+      const okOnly = (list) => list.map((item) => ({ ok: Boolean(item?.ok) }));
+      return Response.json({ ok: true, value: publicBookings(compactBookings(savedValue), requestTokenSet), assignmentNotifications: okOnly(notifications), customerNotifications: okOnly(customerNotifications) });
+    }
+    return Response.json({ ok: true, value: savedValue, assignmentNotifications: notifications, customerNotifications, syncTasks: identifiedSyncTasks });
   } catch { return Response.json({ ok: false, message: "Không thể lưu lịch hẹn." }, { status: 500 }); }
 }
 
 export async function DELETE(request) {
-  if (!isAdminRequest(request) && !isOwnerRequest(request) && !isStaffRequest(request)) return Response.json({ ok: false, message: "Phiên đăng nhập không có quyền xóa lịch." }, { status: 401 });
+  if (!isSalonMemberRequest(request)) return Response.json({ ok: false, message: "Phiên đăng nhập không có quyền xóa lịch." }, { status: 401 });
   const body = await request.json().catch(() => ({}));
   const id = String(body.id || "");
   if (!id) return Response.json({ ok: false, message: "Thiếu mã lịch hẹn." }, { status: 400 });

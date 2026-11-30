@@ -1,12 +1,13 @@
 import { NextResponse } from "next/server";
 import { escapeHtml } from "../../../../lib/webText.js";
+import { safeEqual } from "../../../../lib/serverAuth.js";
 import { salonSettings, sendEmail } from "../../../../lib/serverEmail.js";
 import { customerEmailLayout } from "../../../../lib/customerEmailTheme.js";
 import { isThankYouDue, thankYouMessage } from "../../../../lib/thankYouEmail.js";
 
 function authorized(request) {
   const secret = process.env.CRON_SECRET;
-  return Boolean(secret && request.headers.get("authorization") === `Bearer ${secret}`);
+  return Boolean(secret && safeEqual(request.headers.get("authorization") || "", `Bearer ${secret}`));
 }
 
 export async function GET(request) {
@@ -14,7 +15,7 @@ export async function GET(request) {
   const apiKey = process.env.RESEND_API_KEY;
   if (!apiKey) return NextResponse.json({ ok: false, skipped: true, reason: "RESEND_API_KEY is not configured" });
   const baseUrl = new URL(request.url).origin;
-  const bookingsResponse = await fetch(`${baseUrl}/api/bookings`, { cache: "no-store" });
+  const bookingsResponse = await fetch(`${baseUrl}/api/bookings`, { cache: "no-store", headers: { authorization: `Bearer ${process.env.CRON_SECRET}` } });
   const bookingsResult = await bookingsResponse.json().catch(() => ({}));
   const bookings = Array.isArray(bookingsResult.value) ? bookingsResult.value : [];
   const settings = await salonSettings();

@@ -1,4 +1,15 @@
-import { createBookingCancellationToken, verifyBookingAssignmentToken } from "../../../lib/bookingAssignmentToken.js";
+import { createBookingCancellationToken, createBookingChangeToken, verifyBookingAssignmentToken, verifyBookingChangeToken } from "../../../lib/bookingAssignmentToken.js";
+import { publicOrigin } from "../../../lib/webText.js";
+
+// Owner links (from management emails) can assign, delete and reopen closed
+// periods. Customer links (from confirmation emails) can only pick another
+// available staff member for their own booking.
+function claimFor(token) {
+  const owner = verifyBookingAssignmentToken(token);
+  if (owner) return { ...owner, customer: false };
+  const customer = verifyBookingChangeToken(token);
+  return customer ? { ...customer, customer: true } : null;
+}
 import { sendEmail, staffCatalog, salonSettings, serviceCatalog } from "../../../lib/serverEmail.js";
 import { appointmentConfirmationEmail } from "../../../lib/appointmentEmail.js";
 import { overallSyncStatus, providerSyncState, syncTaskId } from "../../../lib/bookingSync.js";
@@ -49,7 +60,7 @@ function availability(member, booking, allBookings, settings = {}, services = []
 
 export async function GET(request) {
   const token = new URL(request.url).searchParams.get("token");
-  const claim = verifyBookingAssignmentToken(token);
+  const claim = claimFor(token);
   if (!claim) return Response.json({ ok: false, message: "Liên kết không hợp lệ hoặc đã hết hạn." }, { status: 401 });
   try {
     const [allBookings, staff, settings, services] = await Promise.all([bookings(), availableStaff(), salonSettings(), serviceCatalog()]);
@@ -57,15 +68,21 @@ export async function GET(request) {
     if (!storedBooking) return Response.json({ ok: false, message: "Không tìm thấy lịch hẹn." }, { status: 404 });
     if (storedBooking.deletedAt) return Response.json({ ok: false, deleted: true, message: "Lịch hẹn này đã bị xóa khỏi lịch chung. Email cũ không còn hiệu lực và sẽ không gửi lại." }, { status: 410 });
     const booking = storedBooking;
-    const rankedStaff = staff.map((member, index) => ({ id: member.id, name: member.name, role: member.role, color: member.color, hasEmail: Boolean(member.email), ...availability(member, booking, allBookings, settings, services), originalOrder: index })).sort((a, b) => Number(b.available) - Number(a.available) || a.originalOrder - b.originalOrder);
-    return Response.json({ ok: true, booking: { id: booking.id, customer: booking.customer, date: booking.date, start: booking.start, end: booking.end, service: booking.service, staff: booking.staff, staffId: booking.staffId, assignmentStatus: booking.assignmentStatus }, staff: rankedStaff }, { headers: { "Cache-Control": "no-store" } });
-  } catch (error) { return Response.json({ ok: false, message: error.message || "Không thể đọc lịch hẹn." }, { status: 500 }); }
+    const rankedStaff = staff.map((member, index) => {
+      const { closedPeriods, previousBooking, ...state } = availability(member, booking, allBookings, settings, services);
+      // Other customers' names are only shown to the owner.
+      const safePrevious = previousBooking && claim.customer ? { start: previousBooking.start, end: previousBooking.end } : previousBooking;
+      return { id: member.id, name: member.name, role: member.role, color: member.color, hasEmail: Boolean(member.email), ...state, ...(claim.customer ? {} : { closedPeriods }), previousBooking: safePrevious, originalOrder: index };
+    }).sort((a, b) => Number(b.available) - Number(a.available) || a.originalOrder - b.originalOrder);
+    return Response.json({ ok: true, customerMode: claim.customer, booking: { id: booking.id, customer: booking.customer, date: booking.date, start: booking.start, end: booking.end, service: booking.service, staff: booking.staff, staffId: booking.staffId, assignmentStatus: booking.assignmentStatus }, staff: rankedStaff }, { headers: { "Cache-Control": "no-store" } });
+  } catch { return Response.json({ ok: false, message: "Không thể đọc lịch hẹn." }, { status: 500 }); }
 }
 
 export async function POST(request) {
   const body = await request.json().catch(() => ({}));
-  const claim = verifyBookingAssignmentToken(body.token);
+  const claim = claimFor(body.token);
   if (!claim) return Response.json({ ok: false, message: "Yêu cầu phân công không hợp lệ." }, { status: 401 });
+  if (claim.customer && (body.action === "delete" || body.overrideClosed || body.reopenOnly)) return Response.json({ ok: false, message: "Liên kết này chỉ cho phép đổi nhân viên." }, { status: 403 });
   try {
     const [allBookings, staff, settings, services] = await Promise.all([bookings(), availableStaff(), salonSettings(), serviceCatalog()]);
     const booking = allBookings.find((item) => item.id === claim.bookingId && !item.deletedAt);
@@ -105,10 +122,9 @@ export async function POST(request) {
     const next = allBookings.map((item) => item.id === assigned.id ? assigned : item);
     await supabaseRest("app_kv?on_conflict=owner_id,key", { method: "POST", headers: { prefer: "resolution=merge-duplicates" }, body: JSON.stringify([{ owner_id: OWNER_ID, key: BOOKINGS_KEY, value: next, updated_at: new Date().toISOString() }]) });
     const notification = { ok: true, skipped: true, reason: "Staff assignment emails disabled" };
-    const origin = new URL(request.url).origin;
-    const assignmentToken = new URL(request.url).searchParams.get("token") || body.token;
+    const origin = publicOrigin(request);
     const cancelToken = createBookingCancellationToken(assigned.id);
-    const changeUrl = `${origin}/assign-booking?token=${encodeURIComponent(assignmentToken)}`;
+    const changeUrl = `${origin}/assign-booking?token=${encodeURIComponent(createBookingChangeToken(assigned.id))}`;
     const cancelUrl = `${origin}/cancel-booking?token=${encodeURIComponent(cancelToken)}`;
     const customerLanguage = ["vi", "ja", "en", "zh", "ko"].includes(assigned.language) ? assigned.language : "en";
     const changedReasons = {
@@ -121,6 +137,10 @@ export async function POST(request) {
     const customerReason = staffChanged ? changedReasons[customerLanguage] : "";
     const confirmation = appointmentConfirmationEmail({ booking: assigned, settings, language: customerLanguage, bookingUrl: `${origin}/booking?appointment=${encodeURIComponent(assigned.id)}`, changeUrl, cancelUrl, staffChangeReason: customerReason });
     const customerNotification = await sendEmail({ to: assigned.email, ...confirmation });
+    if (claim.customer) {
+      const { pendingSyncActions, providerSync: _sync, ...ownBooking } = assigned;
+      return Response.json({ ok: true, booking: ownBooking, notification, customerNotification: { ok: Boolean(customerNotification?.ok) } });
+    }
     return Response.json({ ok: true, booking: assigned, notification, customerNotification, syncTasks });
-  } catch (error) { return Response.json({ ok: false, message: error.message || "Không thể phân công nhân viên." }, { status: 500 }); }
+  } catch { return Response.json({ ok: false, message: "Không thể phân công nhân viên." }, { status: 500 }); }
 }
