@@ -1,7 +1,7 @@
 const { app, BrowserWindow, ipcMain, shell, safeStorage } = require("electron");
 const fs = require("node:fs");
 const path = require("node:path");
-const { spawn } = require("node:child_process");
+const { spawn, spawnSync } = require("node:child_process");
 
 const DEFAULT_CONFIG = {
   mainaillUrl: "https://mainaill.com",
@@ -139,6 +139,30 @@ async function fetchAutomationConfig() {
   return { config: next, snapshot: next.mappingSnapshot };
 }
 
+function profileDirFor(name) {
+  return path.join(dataRoot(), "profiles", assertWorkerName(name) === "nailie" ? "nailie" : "salonboard-v2");
+}
+
+// Closes only the bot's own Chrome (matched by its profile folder), never the
+// user's normal Chrome windows.
+function killBotChrome(name) {
+  if (process.platform !== "win32") return;
+  const script = [
+    "$target = $env:BOT_PROFILE_DIR.TrimEnd('\\').ToLowerInvariant()",
+    "$pattern = '--user-data-dir=' + [regex]::Escape($target) + '\\\\?(\\s|$)'",
+    "$procs = @(Get-CimInstance Win32_Process -Filter \"Name='chrome.exe'\" | Where-Object { $_.CommandLine -and ($_.CommandLine.ToLowerInvariant().Replace('\"','') -match $pattern) })",
+    "foreach ($p in $procs) { if ($p.CommandLine -notmatch '--type=') { & taskkill.exe /PID $p.ProcessId /T /F | Out-Null } }",
+    "foreach ($p in $procs) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }",
+  ].join("; ");
+  try { spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], { env: { ...process.env, BOT_PROFILE_DIR: profileDirFor(name) }, windowsHide: true, timeout: 30_000 }); } catch {}
+}
+
+function rotateFile(file, maxBytes = 2 * 1024 * 1024) {
+  try {
+    if (fs.existsSync(file) && fs.statSync(file).size > maxBytes) fs.renameSync(file, `${file}.1`);
+  } catch {}
+}
+
 function scriptPath(name) {
   return path.join(app.getAppPath(), "automation", `${assertWorkerName(name)}-worker.mjs`);
 }
@@ -191,7 +215,8 @@ async function startWorker(name) {
   const launcherLog = path.join(dataRoot(), "logs", `${name}-launcher.log`);
   const appendLauncherLog = (value) => {
     ensureDataFolders();
-    fs.appendFileSync(launcherLog, `${new Date().toISOString()} ${String(value || "").trim()}\n`, "utf8");
+    rotateFile(launcherLog);
+    fs.appendFileSync(launcherLog,`${new Date().toISOString()} ${String(value || "").trim()}\n`, "utf8");
   };
   const scheduleRestart = () => {
     if (quitting || intentionallyStopped.has(name) || restartTimers.has(name)) return;
@@ -206,7 +231,10 @@ async function startWorker(name) {
   child.stderr?.on("data", (value) => appendLauncherLog(value));
   child.once("exit", (code, signal) => {
     if (workers.get(name) === child) workers.delete(name);
-    if (code && code !== 0) {
+    if (code === 3) {
+      // Exit code 3 = the worker recycled a hung Chrome on purpose.
+      appendLauncherLog("Worker recycled its Chrome; restarting with a fresh browser");
+    } else if (code && code !== 0) {
       appendLauncherLog(`Worker exited with code ${code}${signal ? ` signal ${signal}` : ""}`);
       mainWindow?.webContents.send("mapping:error", `${name === "salonboard" ? "SALON BOARD / HOT PEPPER" : "Nailie"} dừng với mã lỗi ${code}. Hãy mở thư mục log để xem ${name}-launcher.log.`);
     }
@@ -231,9 +259,12 @@ function stopWorker(name) {
   if (restartTimers.has(name)) clearTimeout(restartTimers.get(name));
   restartTimers.delete(name);
   const child = workers.get(name);
-  if (!child) return;
-  child.kill();
-  workers.delete(name);
+  if (child) {
+    child.kill();
+    workers.delete(name);
+  }
+  // Stopping the bot also closes its Chrome so nothing keeps running hidden.
+  killBotChrome(name);
   sendWorkerState();
 }
 

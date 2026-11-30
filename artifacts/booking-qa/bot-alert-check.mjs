@@ -61,7 +61,7 @@ const expired = vm.createContext({
   alertAdmin: async () => { expiredAlerts++; }, tryAutoLogin: async () => { expired.autoLoginAttempts++; return false; }, log: () => {},
   page: { goto: async () => { navigations++; } },
   loginUrl: 'https://example.test/login', pollMs: 60_000,
-  setTimeout: (resolve) => { pauses++; resolve(); },
+  sleep: async () => { pauses++; },
   scan: () => { scans++; },
 });
 await vm.runInContext(`(async () => { let sessionEstablished = true; for (let i = 0; i < 2; i++) { ${expiredBranch} scan(); } })()`, expired);

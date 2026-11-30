@@ -15,6 +15,7 @@ import { chromium } from "playwright";
 import { compactSalonboardName as compactName, salonboardStaffHeaderName as staffHeaderName } from "../lib/salonboardNames.mjs";
 import { awaitTaskCompletion } from "./task-guard.mjs";
 import { createTieredScanPlanner, currentLoginCredentials, waitBeforeOperation as waitWithOperationDelay } from "./worker-utils.mjs";
+import { cdpAlive, clearProfileCaches, createFailureBackoff, killProfileChrome, lightweightChromeFlags, nightlyRecycleDue, recycleAndExit, rotateLog, startStallWatchdog } from "./chrome-health.mjs";
 
 const url = process.env.SALONBOARD_SCHEDULE_URL || "https://salonboard.com/login/";
 const loginUrl = "https://salonboard.com/login/";
@@ -48,14 +49,30 @@ let manualVerificationRequired = fsSync.existsSync(manualVerificationFile);
 // Give manual login two minutes at startup, then report unattended login failures.
 let sessionEstablished = false;
 
+let logLines = 0;
 function log(message, details = "") {
   const line = `${new Date().toISOString()} ${message}${details ? ` ${details}` : ""}`;
   console.log(line);
+  if (logLines++ % 200 === 0) rotateLog(logFile);
   fs.mkdir(path.dirname(logFile), { recursive: true }).then(() => fs.appendFile(logFile, `${line}\n`)).catch(() => {});
 }
 
+// Beats before every page operation; 15 minutes without progress means the
+// browser is hung, so it is recycled instead of freezing the PC.
+const watchdog = startStallWatchdog({ onStall: (ms) => recycleAndExit({ profileDir, log, reason: `worker stalled for ${Math.round(ms / 60_000)} min` }) });
+
 async function waitBeforeOperation() {
+  watchdog.beat();
   await waitWithOperationDelay(log);
+}
+
+async function sleep(ms) {
+  const until = Date.now() + ms;
+  while (Date.now() < until) {
+    watchdog.beat();
+    await new Promise((resolve) => setTimeout(resolve, Math.min(60_000, until - Date.now())));
+  }
+  watchdog.beat();
 }
 async function hotAction(action) {
   await waitBeforeOperation();
@@ -694,7 +711,15 @@ async function run() {
   log("SALON BOARD worker started", `dryRun=${dryRun} pollMs=${pollMs} scanDays=31 today=3min week=10min month=distributed`);
 
   const scanPlanner = createTieredScanPlanner();
+  const backoff = createFailureBackoff();
+  const startedAt = Date.now();
   for (;;) {
+    watchdog.beat();
+    if (!await cdpAlive(debugPort, 10_000)) return recycleAndExit({ profileDir, log, reason: "debug port not responding" });
+    // Never recycle while someone may be solving a login/CAPTCHA in the visible window.
+    const waitingForHuman = manualVerificationRequired || loginRequiredSince !== null;
+    if (!waitingForHuman && nightlyRecycleDue(startedAt)) return recycleAndExit({ profileDir, log, reason: "nightly memory refresh", code: 0 });
+    if (!waitingForHuman && backoff.shouldRecycle()) return recycleAndExit({ profileDir, log, reason: `${backoff.failures} consecutive errors` });
     try {
       if (await isHumanVerificationPage(page)) await requireManualVerification();
       if (manualVerificationRequired) {
@@ -704,12 +729,12 @@ async function run() {
           autoLoginAttempts = 0;
           log("SALON BOARD manual verification completed; HOT automation resumed");
         } else {
-          await new Promise((resolve) => setTimeout(resolve, pollMs));
+          await sleep(pollMs);
           continue;
         }
       }
       if (Date.now() < hotErrorUntil) {
-        await new Promise((resolve) => setTimeout(resolve, Math.min(pollMs, hotErrorUntil - Date.now())));
+        await sleep(Math.min(pollMs, hotErrorUntil - Date.now()));
         continue;
       }
       if (await isSessionExpired(page)) {
@@ -719,7 +744,7 @@ async function run() {
         const recovered = await tryAutoLogin(page).catch((error) => { log("SALON BOARD auto-login failed", error.message); return false; });
         if (!recovered && autoLoginAttempts >= 2) await alertAdmin("SALON BOARD không đăng nhập được sau 2 lần thử; hãy kiểm tra trên Chrome của bot");
         // Re-check authentication on the next iteration before fetching tasks.
-        await new Promise((resolve) => setTimeout(resolve, pollMs));
+        await sleep(pollMs);
         continue;
       } else if (isLoginPage(page)) {
         const autoLoggedIn = await tryAutoLogin(page);
@@ -729,7 +754,7 @@ async function run() {
           if (autoLoginAttempts >= 2) {
             await alertAdmin("SALON BOARD đang ở trang đăng nhập; bot không thể đồng bộ, hãy đăng nhập lại");
           }
-          await new Promise((resolve) => setTimeout(resolve, pollMs));
+          await sleep(pollMs);
           continue;
         }
       }
@@ -753,13 +778,14 @@ async function run() {
       if (Date.now() < hotErrorUntil) continue;
       const scanPlan = scanPlanner.next();
       if (!scanPlan) {
-        await new Promise((resolve) => setTimeout(resolve, pollMs));
+        backoff.success();
+        await sleep(pollMs);
         continue;
       }
       if (scanPlan.date.endsWith("-12-31") || scanPlan.date.endsWith("-01-01")) {
         log("SALON BOARD holiday scan skipped", scanPlan.date);
         scanPlanner.complete(scanPlan);
-        await new Promise((resolve) => setTimeout(resolve, pollMs));
+        await sleep(pollMs);
         continue;
       }
       log("SALON BOARD tiered scan", JSON.stringify(scanPlan));
@@ -769,14 +795,17 @@ async function run() {
       if (await processPriorityTasks(page)) log("SALON BOARD scan paused for priority tasks; resuming same date", scanPlan.date);
       await scanExternalClosedPeriods(page, scanPlan.date);
       scanPlanner.complete(scanPlan);
+      backoff.success();
     } catch (error) {
-      log("worker error", error?.stack || error?.message || String(error));
+      const failures = backoff.failure();
+      log("worker error", `${error?.stack || error?.message || String(error)} (lỗi liên tiếp ${failures}, chờ ${Math.round(backoff.delay(pollMs) / 1000)}s)`);
       if (page.url().includes("/ErrorDocument/") || /ErrorDocument|HOT returned error page/.test(error.message || "")) {
         hotErrorUntil = Date.now() + 5 * 60_000;
         log("SALON BOARD error page; pausing all HOT actions", "5 minutes");
       }
+      if (/Target page, context or browser has been closed/i.test(error?.message || "")) return recycleAndExit({ profileDir, log, reason: "browser tab was closed" });
     }
-    await new Promise((resolve) => setTimeout(resolve, pollMs));
+    await sleep(backoff.delay(pollMs));
   }
 }
 
@@ -812,12 +841,14 @@ run().catch((error) => {
 });
 
 async function launchChrome() {
-  try {
-    if ((await fetch(`http://127.0.0.1:${debugPort}/json/version`, { signal: AbortSignal.timeout(2000) })).ok) {
-      log("SALON BOARD Chrome already running; reusing browser profile");
-      return null;
-    }
-  } catch {}
+  if (await cdpAlive(debugPort, 3000)) {
+    log("SALON BOARD Chrome already running; reusing browser profile");
+    return null;
+  }
+  // A Chrome that holds the profile but no longer answers is hung: kill it so
+  // the profile unlocks, instead of failing to start until the PC is rebooted.
+  if (killProfileChrome(profileDir, log)) await new Promise((resolve) => setTimeout(resolve, 2000));
+  clearProfileCaches(profileDir, log);
   const candidates = [
     process.env.PROGRAMFILES && path.join(process.env.PROGRAMFILES, "Google", "Chrome", "Application", "chrome.exe"),
     process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, "Google", "Chrome", "Application", "chrome.exe"),
@@ -827,17 +858,13 @@ async function launchChrome() {
   const child = spawn(executable, [
     `--remote-debugging-port=${debugPort}`,
     `--user-data-dir=${profileDir}`,
-    "--no-first-run",
-    "--no-default-browser-check",
+    ...lightweightChromeFlags(),
     loginUrl,
   ], { detached: false, windowsHide: false, stdio: "ignore" });
-  for (let attempt = 0; attempt < 30; attempt += 1) {
-    try {
-      const response = await fetch(`http://127.0.0.1:${debugPort}/json/version`);
-      if (response.ok) return child;
-    } catch {}
+  for (let attempt = 0; attempt < 60; attempt += 1) {
+    if (await cdpAlive(debugPort, 2000)) return child;
     await new Promise((resolve) => setTimeout(resolve, 500));
   }
-  child.kill();
+  killProfileChrome(profileDir, log);
   throw new Error(`Chrome không mở được remote debugging port ${debugPort}`);
 }

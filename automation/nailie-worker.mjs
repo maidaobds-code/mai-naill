@@ -14,6 +14,7 @@ import { chromium } from "playwright";
 import { awaitTaskCompletion } from "./task-guard.mjs";
 import { isExpiredCapacityTask } from "../lib/syncTaskExpiry.js";
 import { cancelledAfterCompleteSweep, createTieredScanPlanner, currentLoginCredentials, dateKey, waitBeforeOperation as waitWithOperationDelay } from "./worker-utils.mjs";
+import { cdpAlive, clearProfileCaches, createFailureBackoff, killProfileChrome, lightweightChromeFlags, nightlyRecycleDue, recycleAndExit, rotateLog, startStallWatchdog } from "./chrome-health.mjs";
 
 const url = process.env.NAILIE_SCHEDULE_URL || `https://salon.nailie.jp/mysalon/staff-schedule?page=1&date=${dateKey()}&showBooking=true`;
 const profileDir = process.env.NAILIE_PROFILE_DIR || path.resolve(".nailie-profile");
@@ -78,16 +79,38 @@ async function tryAutoLogin(page) {
   return loggedIn;
 }
 
+let logLines = 0;
 function log(message, details = "") {
   const line = `${new Date().toISOString()} ${message}${details ? ` ${details}` : ""}`;
   console.log(line);
+  if (logLines++ % 200 === 0) rotateLog(logFile);
   fs.mkdir(path.dirname(logFile), { recursive: true })
     .then(() => fs.appendFile(logFile, `${line}\n`))
     .catch(() => {});
 }
 
+// Beats before every page operation; if nothing happens for 15 minutes the
+// browser is considered hung and is recycled.
+const watchdog = startStallWatchdog({ onStall: (ms) => recycleAndExit({ profileDir, log, reason: `worker stalled for ${Math.round(ms / 60_000)} min` }) });
+
 async function waitBeforeOperation() {
+  watchdog.beat();
   await waitWithOperationDelay(log);
+}
+
+async function sleep(ms) {
+  // Long idle waits are expected; keep the watchdog quiet while sleeping.
+  const until = Date.now() + ms;
+  while (Date.now() < until) {
+    watchdog.beat();
+    await new Promise((resolve) => setTimeout(resolve, Math.min(60_000, until - Date.now())));
+  }
+  watchdog.beat();
+}
+
+// The scan tab only reads booking data, so skip images, fonts and media.
+async function makeLightweight(page) {
+  await page.route("**/*", (route) => (["image", "font", "media"].includes(route.request().resourceType()) ? route.abort() : route.continue())).catch(() => {});
 }
 
 function parseJsonEnv(name, fallback) {
@@ -402,12 +425,14 @@ async function applyExactSlotTask(page, task) {
 }
 
 async function launchChrome() {
-  try {
-    if ((await fetch(`http://127.0.0.1:${debugPort}/json/version`, { signal: AbortSignal.timeout(2000) })).ok) {
-      log("Nailie Chrome already running; reusing browser profile");
-      return null;
-    }
-  } catch {}
+  if (await cdpAlive(debugPort, 3000)) {
+    log("Nailie Chrome already running; reusing browser profile");
+    return null;
+  }
+  // A Chrome that still holds the profile but no longer answers on the debug
+  // port is hung. Kill it so the profile is unlocked, then start fresh.
+  if (killProfileChrome(profileDir, log)) await new Promise((resolve) => setTimeout(resolve, 2000));
+  clearProfileCaches(profileDir, log);
   const bundledRoot = process.env.PLAYWRIGHT_BROWSERS_PATH || "";
   const candidates = [
     process.env.PROGRAMFILES && path.join(process.env.PROGRAMFILES, "Google", "Chrome", "Application", "chrome.exe"),
@@ -420,18 +445,14 @@ async function launchChrome() {
   const child = spawn(executable, [
     `--remote-debugging-port=${debugPort}`,
     `--user-data-dir=${profileDir}`,
-    "--no-first-run",
-    "--no-default-browser-check",
+    ...lightweightChromeFlags(),
     url,
   ], { detached: false, windowsHide: false, stdio: "ignore" });
-  for (let attempt = 0; attempt < 30; attempt += 1) {
-    try {
-      const response = await fetch(`http://127.0.0.1:${debugPort}/json/version`);
-      if (response.ok) return child;
-    } catch {}
+  for (let attempt = 0; attempt < 60; attempt += 1) {
+    if (await cdpAlive(debugPort, 2000)) return child;
     await new Promise((resolve) => setTimeout(resolve, 500));
   }
-  child.kill();
+  killProfileChrome(profileDir, log);
   throw new Error(`Nailie Chrome không mở được remote debugging port ${debugPort}`);
 }
 
@@ -457,11 +478,18 @@ async function run() {
   let page = context.pages().find((item) => !item.isClosed() && item.url().includes("salon.nailie.jp")) || await context.newPage();
   await navigateWithRetry(page);
   let scanPage = await context.newPage();
+  await makeLightweight(scanPage);
   await navigateWithRetry(scanPage);
   log("Nailie worker started", `dryRun=${dryRun} pollMs=${pollMs} today=3min week=10min month=distributed`);
   const scanPlanner = createTieredScanPlanner();
+  const backoff = createFailureBackoff();
+  const startedAt = Date.now();
 
   for (;;) {
+    watchdog.beat();
+    if (nightlyRecycleDue(startedAt)) return recycleAndExit({ profileDir, log, reason: "nightly memory refresh", code: 0 });
+    if (!await cdpAlive(debugPort, 10_000)) return recycleAndExit({ profileDir, log, reason: "debug port not responding" });
+    if (backoff.shouldRecycle()) return recycleAndExit({ profileDir, log, reason: `${backoff.failures} consecutive errors` });
     try {
       if (page.isClosed()) {
         page = await context.newPage();
@@ -470,6 +498,7 @@ async function run() {
       }
       if (scanPage.isClosed()) {
         scanPage = await context.newPage();
+        await makeLightweight(scanPage);
         if (!await navigateWithRetry(scanPage)) throw new Error("Nailie scan tab could not be restored");
         log("Nailie scan tab restored");
       }
@@ -479,7 +508,7 @@ async function run() {
           log("LOGIN_REQUIRED: sign in to Nailie in the visible browser");
           if (autoLoginAttempts >= maxAutoLoginAttempts) await alertAdmin("Nailie không tự đăng nhập được sau 2 lần thử; hãy kiểm tra Chrome của bot");
         }
-        await new Promise((resolve) => setTimeout(resolve, Math.min(pollMs, 60_000)));
+        await sleep(Math.min(pollMs, 60_000));
         continue;
       }
       loginAlertSent = false;
@@ -489,7 +518,8 @@ async function run() {
       if (handledTasks) log("Nailie scan resumed after priority tasks", String(handledTasks));
       const scanPlan = scanPlanner.next();
       if (!scanPlan) {
-        await new Promise((resolve) => setTimeout(resolve, pollMs));
+        backoff.success();
+        await sleep(pollMs);
         continue;
       }
       const scannedDates = new Map();
@@ -520,10 +550,12 @@ async function run() {
         if (result.fingerprint) observedFingerprints.set(date, result.fingerprint);
       }
       scanPlanner.complete(scanPlan);
+      backoff.success();
     } catch (error) {
-      log("worker error", error?.stack || error?.message || String(error));
+      const failures = backoff.failure();
+      log("worker error", `${error?.stack || error?.message || String(error)} (lỗi liên tiếp ${failures}, chờ ${Math.round(backoff.delay(pollMs) / 1000)}s)`);
     }
-    await new Promise((resolve) => setTimeout(resolve, pollMs));
+    await sleep(backoff.delay(pollMs));
   }
 }
 

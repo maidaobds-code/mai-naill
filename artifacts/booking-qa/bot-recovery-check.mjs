@@ -6,7 +6,7 @@ const loginSource = worker.slice(worker.indexOf('async function tryAutoLogin('),
 let clicks = 0, fills = 0, captcha = false, loggedIn = false;
 const field = { count: async () => 1, fill: async () => { fills++; }, boundingBox: async () => ({ x: 0, y: 0, width: 10, height: 10 }) };
 const login = vm.createContext({
-  loginUsername: 'test-id', loginPassword: 'test-password',
+  loginUsername: 'test-id', loginPassword: 'test-password', currentLoginCredentials: async (_platform, fallback) => fallback, waitBeforeOperation: async () => {},
   manualVerificationRequired: false, isHumanVerificationPage: async () => false, requireManualVerification: async () => {}, hotAction: async action => action(),
   isLoginPage: () => !loggedIn, isSessionExpired: async () => false, log: () => {},
   page: { locator: () => ({ first: () => field, count: async () => captcha ? 1 : 0 }), mouse: { click: async () => { clicks++; } }, waitForURL: async () => {} },
@@ -28,7 +28,7 @@ const saveSource = desktop.slice(desktop.indexOf('function saveConfig('), deskto
 const publicSource = desktop.slice(desktop.indexOf('function publicConfig('), desktop.indexOf('ipcMain.handle("config:get"'));
 let stored = {}, encrypted = false;
 const config = vm.createContext({
-  Buffer, DEFAULT_CONFIG: {}, ensureDataFolders: () => {}, configPath: () => 'test-config', applyStartupSettings: () => {},
+  Buffer, DEFAULT_CONFIG: {}, ensureDataFolders: () => {}, decryptSecret: (value) => String(value?.bookingSyncSecret || ''), configPath: () => 'test-config', applyStartupSettings: () => {},
   fs: { readFileSync: () => JSON.stringify(stored), writeFileSync: (_, text) => { stored = JSON.parse(text); } },
   safeStorage: { isEncryptionAvailable: () => true, encryptString: () => { encrypted = true; return Buffer.from('encrypted-test-value'); } },
 });
