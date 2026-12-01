@@ -1,12 +1,13 @@
 "use client";
 import { useEffect, useState } from "react";
 import { useAccountStore } from "../lib/accountStore";
+import { startVisiblePolling } from "../lib/polling";
 export default function BotTasks() {
   const [data, setData] = useState({ active: [], history: [] }); const [message, setMessage] = useState("");
   const { logout } = useAccountStore();
   const [loginRequired, setLoginRequired] = useState(false);
   async function load() { const response = await fetch("/api/bot-tasks", { cache: "no-store", credentials: "include" }); if (response.ok) { setLoginRequired(false); setData(await response.json()); } else if (response.status === 401) setLoginRequired(true); }
-  useEffect(() => { load(); const timer = setInterval(load, 5000); return () => clearInterval(timer); }, []);
+  useEffect(() => { load(); return startVisiblePolling(load, 15_000); }, []);
   async function updateTask(taskId, action) { const text = action === "skip" ? "Bỏ qua task này và chuyển sang task kế tiếp?" : "Hủy task này để bot không chạy lại?"; if (!window.confirm(text)) return; const response = await fetch("/api/bot-tasks", { method: "POST", credentials: "include", headers: { "content-type": "application/json" }, body: JSON.stringify({ action, taskId }) }); setMessage(response.ok ? (action === "skip" ? "Đã bỏ qua task; bot sẽ chuyển sang task tiếp theo." : "Đã hủy task; bot sẽ không lấy lại task này.") : "Không thể cập nhật task."); await load(); }
   const platform = (value) => ({ nailie: "Nailie", hotpepper: "HOT PEPPER / SALON BOARD", salonboard: "HOT PEPPER / SALON BOARD" }[String(value || "").toLowerCase()] || String(value || "BOT").toUpperCase());
   const action = (value) => ({ block: "Đóng lịch", update: "Cập nhật lịch", cancel: "Hủy đồng bộ", unblock: "Mở lịch", capacity_unblock: "Mở lịch do hết tải", sync: "Đồng bộ" }[String(value || "").toLowerCase()] || String(value || "Tác vụ"));

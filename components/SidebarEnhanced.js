@@ -2,6 +2,7 @@
 import { useEffect, useState } from "react";
 import { languages, t, tx } from "../lib/i18nClean";
 import { useStoreOrders } from "../lib/orderStore";
+import { fetchSharedJson, PUBLIC_SETTINGS_URL, startVisiblePolling } from "../lib/polling";
 
 const items = [
   ["calendar", "▦", "Calendar", "calendar", "#7dd3fc"],
@@ -42,8 +43,7 @@ export default function SidebarEnhanced({ active, setActive, language, setLangua
     let mounted = true;
     const readServerLogo = async () => {
       try {
-        const response = await fetch("/api/settings?public=1", { cache: "no-store" });
-        const result = response.ok ? await response.json() : null;
+        const result = await fetchSharedJson(PUBLIC_SETTINGS_URL, { maxAgeMs: 10_000 });
         if (!mounted || !result?.value) return;
         const local = JSON.parse(window.localStorage.getItem("nail-japan-settings") || "{}");
         const next = { ...local, ...result.value };
@@ -53,10 +53,11 @@ export default function SidebarEnhanced({ active, setActive, language, setLangua
     };
     readLogo();
     readServerLogo();
-    const refreshTimer = window.setInterval(readServerLogo, 10000);
+    // The logo almost never changes; this tab's own edits arrive via the event below.
+    const stopPolling = startVisiblePolling(readServerLogo, 5 * 60_000);
     window.addEventListener("storage", readLogo);
     window.addEventListener("nail-japan-settings-updated", readLogo);
-    return () => { mounted = false; window.clearInterval(refreshTimer); window.removeEventListener("storage", readLogo); window.removeEventListener("nail-japan-settings-updated", readLogo); };
+    return () => { mounted = false; stopPolling(); window.removeEventListener("storage", readLogo); window.removeEventListener("nail-japan-settings-updated", readLogo); };
   }, []);
   const unread = orders.filter((order) => order.unread && !["FULFILLED", "Completed", "Delivered"].includes(order.status)).length;
   const visibleItems = items.filter((item) => allowedItems.includes(item[2]));

@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useAccountStore } from "../lib/accountStore";
+import { fetchSharedJson, PUBLIC_SETTINGS_URL } from "../lib/polling";
 import { useStoreOrders } from "../lib/orderStore";
 import { useBookingStore } from "../lib/bookingStore";
 import { languages, tx } from "../lib/i18nClean";
@@ -209,8 +210,7 @@ export function LoginPage() {
     const readLogo = () => { try { setLogoUrl(JSON.parse(window.localStorage.getItem("nail-japan-settings") || "{}").logoUrl || ""); } catch {} };
     const readServerLogo = async () => {
       try {
-        const response = await fetch("/api/settings?public=1", { cache: "no-store" });
-        const result = response.ok ? await response.json() : null;
+        const result = await fetchSharedJson(PUBLIC_SETTINGS_URL, { maxAgeMs: 10_000 });
         if (!mounted || !result?.value) return;
         const local = JSON.parse(window.localStorage.getItem("nail-japan-settings") || "{}");
         const next = { ...local, ...result.value };

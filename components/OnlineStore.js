@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useBookingStore } from "../lib/bookingStore";
 import GroupedBooking from "./GroupedBooking";
 import { japanToday } from "../lib/bookingMenu";
+import { fetchSharedJson, PUBLIC_SETTINGS_URL, startVisiblePolling } from "../lib/polling";
 import { useProductCatalog, useServiceCatalog, useBookingOptionCatalog } from "../lib/catalogStore";
 import { useStoreOrders } from "../lib/orderStore";
 import { getAppSettings } from "./Settings";
@@ -269,8 +270,7 @@ export default function OnlineStore({
 
   useEffect(() => {
     setSettings({ ...getAppSettings(), qrImageUrl: "/api/qr-image" });
-    const loadSettings = () => fetch("/api/settings?public=1", { cache: "no-store" })
-      .then((response) => response.json())
+    const loadSettings = () => fetchSharedJson(PUBLIC_SETTINGS_URL, { maxAgeMs: 10_000 })
       .then((result) => {
         if (result.value)
           setSettings((current) => ({
@@ -281,8 +281,7 @@ export default function OnlineStore({
       })
       .catch(() => {});
     loadSettings();
-    const timer = window.setInterval(loadSettings, 10000);
-    return () => window.clearInterval(timer);
+    return startVisiblePolling(loadSettings, 60_000);
   }, []);
 
   useEffect(() => {

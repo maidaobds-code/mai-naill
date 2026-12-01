@@ -6,6 +6,7 @@ import { getSharedPosSales, getStoredPosSales, saveSharedPosSales } from "./Chec
 import PrinterManager from "./PrinterManager";
 import { getPrinterSettings, printStarReceipt } from "../lib/starPrinter";
 import { staff } from "../lib/salonData";
+import { startVisiblePolling } from "../lib/polling";
 import { useStaffStore } from "../lib/staffStore";
 
 function yen(value) {
@@ -112,7 +113,7 @@ export default function PaymentHistory({ language = "vi" }) {
       localStorage.setItem("nail-japan-pos-sales", JSON.stringify(remote));
     }).catch(() => {});
     refresh();
-    const timer = window.setInterval(refresh, 5000);
+    const stopPolling = startVisiblePolling(refresh, 20_000);
     function sync(event) {
       setSales(
         Array.isArray(event.detail) ? event.detail : getStoredPosSales(),
@@ -122,7 +123,7 @@ export default function PaymentHistory({ language = "vi" }) {
     window.addEventListener("storage", sync);
     return () => {
       mounted = false;
-      window.clearInterval(timer);
+      stopPolling();
       window.removeEventListener("nail-japan-pos-sales-updated", sync);
       window.removeEventListener("storage", sync);
     };

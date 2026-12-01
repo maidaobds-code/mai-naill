@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { orders as seedOrders } from "../lib/ecommerce/data";
 import { tx } from "../lib/i18nClean";
+import { fetchSharedJson, PUBLIC_SETTINGS_URL } from "../lib/polling";
 import { sendCustomerMessageEmail, sendOrderEmail, useStoreOrders } from "../lib/orderStore";
 import { getStoredPosSales } from "./Checkout";
 import { getPrinterSettings } from "../lib/starPrinter";
@@ -170,8 +171,7 @@ export default function Orders({ language = "vi" }) {
 
   useEffect(() => {
     let mounted = true;
-    fetch("/api/settings?public=1", { cache: "no-store" })
-      .then((response) => response.json())
+    fetchSharedJson(PUBLIC_SETTINGS_URL, { maxAgeMs: 10_000 })
       .then((result) => { if (mounted && result?.value) setCurrentStoreSettings(result.value); })
       .catch(() => {});
     return () => { mounted = false; };

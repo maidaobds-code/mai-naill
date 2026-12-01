@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect } from "react";
+import { fetchSharedJson, PUBLIC_SETTINGS_URL } from "../lib/polling";
 
 function setFavicon(url) {
   if (!url) return;
@@ -21,8 +22,7 @@ export default function DynamicFavicon() {
     };
     const readServer = async () => {
       try {
-        const response = await fetch("/api/settings?public=1", { cache: "no-store" });
-        const result = await response.json();
+        const result = await fetchSharedJson(PUBLIC_SETTINGS_URL, { maxAgeMs: 10_000 });
         if (mounted && result.value?.logoUrl) setFavicon(result.value.logoUrl);
       } catch {}
     };

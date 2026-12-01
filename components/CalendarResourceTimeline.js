@@ -9,6 +9,7 @@ import { useStaffStore } from "../lib/staffStore";
 import { useAccountStore } from "../lib/accountStore";
 import { useBookingStore } from "../lib/bookingStore";
 import { japanToday } from "../lib/bookingMenu";
+import { fetchSharedJson, forgetSharedJson, PUBLIC_SETTINGS_URL, startVisiblePolling } from "../lib/polling";
 import { getAppSettings } from "./Settings";
 
 const slots = [
@@ -274,10 +275,10 @@ export default function CalendarResourceTimeline({ label = "Calendar", language 
   const currentTimeLeft = `calc(${currentTimeSlotIndex} * var(--timeline-slot-width))`;
 
   useEffect(() => {
-    const loadSettings = () => fetch("/api/settings?public=1", { cache: "no-store" }).then((response) => response.json()).then((result) => result.value && setSettings((current) => ({ ...current, ...result.value }))).catch(() => {});
+    const loadSettings = () => fetchSharedJson(PUBLIC_SETTINGS_URL, { maxAgeMs: 10_000 }).then((result) => result.value && setSettings((current) => ({ ...current, ...result.value }))).catch(() => {});
     loadSettings();
-    const timer = window.setInterval(loadSettings, 10000);
-    return () => window.clearInterval(timer);
+    // Closed periods change rarely and this tab applies its own edits at once; 60s (was 10s).
+    return startVisiblePolling(loadSettings, 60_000);
   }, []);
 
   useEffect(() => {
@@ -562,6 +563,7 @@ export default function CalendarResourceTimeline({ label = "Calendar", language 
     setSettings(next);
     window.localStorage.setItem("nail-japan-settings", JSON.stringify(next));
     try {
+      forgetSharedJson(PUBLIC_SETTINGS_URL);
       const settingsResponse = await fetch("/api/settings", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(next) });
       const settingsResult = await settingsResponse.json().catch(() => ({}));
       if (!settingsResponse.ok || !settingsResult.ok) throw new Error(settingsResult.message || "Không thể lưu trạng thái đóng lịch.");
@@ -590,6 +592,7 @@ export default function CalendarResourceTimeline({ label = "Calendar", language 
     setSettings(next);
     window.localStorage.setItem("nail-japan-settings", JSON.stringify(next));
     try {
+      forgetSharedJson(PUBLIC_SETTINGS_URL);
       const settingsResponse = await fetch("/api/settings", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(next) });
       if (!settingsResponse.ok) throw new Error("Không thể lưu trạng thái mở lịch.");
       const syncResponse = await fetch("/api/manual-sync", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ operation: "open", scope, date: selectedDate, start: selected.start, end: selected.end, staffId: selected.staffId || staff.find((member) => member.name === selected.staff)?.id || "", staff: selected.staff || "" }) });

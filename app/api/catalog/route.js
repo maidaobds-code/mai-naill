@@ -42,7 +42,9 @@ export async function GET(request) {
 
   try {
     const rows = await supabaseRest(`app_kv?owner_id=eq.${CATALOG_OWNER_ID}&key=eq.${encodeURIComponent(key)}&select=value,updated_at&limit=1`, {}, Boolean(SERVICE_ROLE_KEY));
-    return Response.json({ ok: true, value: Array.isArray(rows?.[0]?.value) ? rows[0].value : null });
+    // The catalog is the same for everyone, so let Vercel's edge answer repeat
+    // reads for a few seconds instead of running this function each time.
+    return Response.json({ ok: true, value: Array.isArray(rows?.[0]?.value) ? rows[0].value : null }, { headers: { "Cache-Control": "public, max-age=0, s-maxage=10, stale-while-revalidate=50" } });
   } catch (error) {
     return Response.json({ ok: false, message: error.message, value: [] }, { status: 200 });
   }
