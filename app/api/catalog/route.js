@@ -1,4 +1,5 @@
 import { isAdminRequest, isOwnerRequest, isStaffRequest } from "../../../lib/serverAuth";
+import { readKv, writeKv } from "../../../lib/kvStore.js";
 
 const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const ANON_KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
@@ -41,7 +42,9 @@ export async function GET(request) {
   if (!key) return Response.json({ ok: false, message: "Invalid catalog key", value: [] }, { status: 400 });
 
   try {
-    const rows = await supabaseRest(`app_kv?owner_id=eq.${CATALOG_OWNER_ID}&key=eq.${encodeURIComponent(key)}&select=value,updated_at&limit=1`, {}, Boolean(SERVICE_ROLE_KEY));
+    const rows = SERVICE_ROLE_KEY
+      ? [{ value: await readKv(key) }]
+      : await supabaseRest(`app_kv?owner_id=eq.${CATALOG_OWNER_ID}&key=eq.${encodeURIComponent(key)}&select=value,updated_at&limit=1`);
     // The catalog is the same for everyone, so let Vercel's edge answer repeat
     // reads for a few seconds instead of running this function each time.
     return Response.json({ ok: true, value: Array.isArray(rows?.[0]?.value) ? rows[0].value : null }, { headers: { "Cache-Control": "public, max-age=0, s-maxage=10, stale-while-revalidate=50" } });
@@ -60,12 +63,8 @@ export async function POST(request) {
   if (!key || !value) return Response.json({ ok: false, message: "Invalid catalog payload" }, { status: 400 });
 
   try {
-    const rows = await supabaseRest("app_kv?on_conflict=owner_id,key", {
-      method: "POST",
-      headers: { prefer: "resolution=merge-duplicates,return=representation" },
-      body: JSON.stringify([{ owner_id: CATALOG_OWNER_ID, key, value, updated_at: new Date().toISOString() }]),
-    }, true);
-    return Response.json({ ok: true, value: rows?.[0]?.value || value });
+    await writeKv(key, value);
+    return Response.json({ ok: true, value });
   } catch (error) {
     return Response.json({ ok: false, message: error.message }, { status: 500 });
   }

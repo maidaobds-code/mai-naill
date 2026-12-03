@@ -10,10 +10,8 @@ import { salonSettings, serviceCatalog, staffCatalog } from "../../../lib/server
 import { nailieCapacityTask } from "../../../lib/salonCapacity.js";
 import { escapeHtml, publicOrigin } from "../../../lib/webText.js";
 import { sameDailyCustomer } from "../../../lib/bookingDailyLimit.js";
+import { readKv, writeKv } from "../../../lib/kvStore.js";
 
-const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL;
-const SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY;
-const OWNER_ID = String(process.env.CATALOG_OWNER_ID || "00000000-0000-0000-0000-000000000001").trim().replace(/^['\"]|['\"]$/g, "");
 const BOOKINGS_KEY = "nail-japan-bookings";
 const TOKEN_HEADER = "x-booking-tokens";
 const PUBLIC_FIELDS = ["id", "date", "day", "start", "end", "staff", "staffId", "status", "assignmentStatus", "deletedAt", "source"];
@@ -63,15 +61,6 @@ function customerBooking(raw, staff) {
     assignmentStatus: member ? "ASSIGNED" : "PENDING_ASSIGNMENT",
     approvalStatus: "PENDING_OWNER_CONFIRMATION",
   };
-}
-
-async function supabaseRest(path, options = {}) {
-  if (!SUPABASE_URL || !SERVICE_ROLE_KEY) throw new Error("Supabase server configuration is missing");
-  const response = await fetch(`${SUPABASE_URL}/rest/v1/${path}`, { ...options, cache: "no-store", headers: { apikey: SERVICE_ROLE_KEY, authorization: `Bearer ${SERVICE_ROLE_KEY}`, "content-type": "application/json", ...(options.headers || {}) } });
-  const text = await response.text();
-  const data = text ? JSON.parse(text) : null;
-  if (!response.ok) throw new Error(JSON.stringify(data));
-  return data;
 }
 
 function isPendingAssignment(booking) {
@@ -161,11 +150,11 @@ async function notifyManagementForAssignment(request, booking) {
 
 export async function GET(request) {
   try {
-    const rows = await supabaseRest(`app_kv?owner_id=eq.${OWNER_ID}&key=eq.${BOOKINGS_KEY}&select=value&limit=1`);
-    const rawValue = Array.isArray(rows?.[0]?.value) ? rows[0].value : [];
+    const stored = await readKv(BOOKINGS_KEY);
+    const rawValue = Array.isArray(stored) ? stored : [];
     const value = compactBookings(rawValue);
     if (value.length !== rawValue.length) {
-      await supabaseRest("app_kv?on_conflict=owner_id,key", { method: "POST", headers: { prefer: "resolution=merge-duplicates" }, body: JSON.stringify([{ owner_id: OWNER_ID, key: BOOKINGS_KEY, value, updated_at: new Date().toISOString() }]) });
+      await writeKv(BOOKINGS_KEY, value);
     }
     const visible = isSalonMemberRequest(request) || cronRequest(request) ? value : publicBookings(value, requestTokens(request, TOKEN_HEADER));
     return Response.json({ ok: true, value: visible }, { headers: { "Cache-Control": "no-store, max-age=0" } });
@@ -177,22 +166,21 @@ export async function POST(request) {
   if (Array.isArray(body.emailMarkers)) {
     if (!cronRequest(request)) return Response.json({ ok: false, message: "Unauthorized" }, { status: 401 });
     try {
-      const rows = await supabaseRest(`app_kv?owner_id=eq.${OWNER_ID}&key=eq.${BOOKINGS_KEY}&select=value&limit=1`);
+      const storedBookings = await readKv(BOOKINGS_KEY);
       const markers = new Map(body.emailMarkers.filter((item) => item?.id).map((item) => [String(item.id), item]));
-      const value = compactBookings(rows?.[0]?.value).map((booking) => {
+      const value = compactBookings(storedBookings).map((booking) => {
         const marker = markers.get(String(booking.id));
         if (!marker) return booking;
         return { ...booking, ...(marker.reminderSentAt && !booking.reminderSentAt ? { reminderSentAt: marker.reminderSentAt } : {}), ...(marker.thankYouSentAt && !booking.thankYouSentAt ? { thankYouSentAt: marker.thankYouSentAt } : {}) };
       });
-      await supabaseRest("app_kv?on_conflict=owner_id,key", { method: "POST", headers: { prefer: "resolution=merge-duplicates" }, body: JSON.stringify([{ owner_id: OWNER_ID, key: BOOKINGS_KEY, value, updated_at: new Date().toISOString() }]) });
+      await writeKv(BOOKINGS_KEY, value);
       return Response.json({ ok: true }, { headers: { "Cache-Control": "no-store" } });
     } catch { return Response.json({ ok: false, message: "Không lưu được trạng thái email." }, { status: 500 }); }
   }
   if (!Array.isArray(body.bookings)) return Response.json({ ok: false, message: "Invalid bookings" }, { status: 400 });
   const member = isSalonMemberRequest(request);
   try {
-    const currentRows = await supabaseRest(`app_kv?owner_id=eq.${OWNER_ID}&key=eq.${BOOKINGS_KEY}&select=value&limit=1`);
-    const current = compactBookings(currentRows?.[0]?.value);
+    const current = compactBookings(await readKv(BOOKINGS_KEY));
     const [staff, settings, services] = await Promise.all([staffCatalog(), salonSettings(), serviceCatalog()]);
     let submittedRaw;
     if (member) {
@@ -327,7 +315,7 @@ export async function POST(request) {
       const actions=[...pending.filter((task) => !isNailieCapacity(task)),...incomingTasks];
       return {...booking,pendingSyncActions:[...new Map(actions.map(task=>[task.taskId||syncTaskId(task),task])).values()]};
     });
-    const rows = await supabaseRest("app_kv?on_conflict=owner_id,key", { method: "POST", headers: { prefer: "resolution=merge-duplicates,return=representation" }, body: JSON.stringify([{ owner_id: OWNER_ID, key: BOOKINGS_KEY, value: mergedWithTasks, updated_at: new Date().toISOString() }]) });
+    await writeKv(BOOKINGS_KEY, mergedWithTasks);
     const newOnlineBookings = deduplicatedProtectedBookings.filter((booking) => booking.id && !booking.deletedAt && !currentIds.has(booking.id) && String(booking.source || "").toLowerCase() === "direct");
     const notifications = await Promise.all(newOnlineBookings.filter(isPendingAssignment).map((booking) => notifyManagementForAssignment(request, booking).catch((error) => ({ ok: false, reason: error.message }))));
     const customerNotifications=await Promise.all(newOnlineBookings.filter(booking=>booking.assignmentStatus === "ASSIGNED" && booking.email).map(async booking=>{
@@ -337,7 +325,7 @@ export async function POST(request) {
         return await sendEmail({to:booking.email,...confirmation});
       }catch(error){return {ok:false,reason:error.message};}
     }));
-    const savedValue = rows?.[0]?.value || mergedWithTasks;
+    const savedValue = mergedWithTasks;
     if (!member) {
       const okOnly = (list) => list.map((item) => ({ ok: Boolean(item?.ok) }));
       return Response.json({ ok: true, value: publicBookings(compactBookings(savedValue), requestTokenSet), assignmentNotifications: okOnly(notifications), customerNotifications: okOnly(customerNotifications) });
@@ -352,8 +340,7 @@ export async function DELETE(request) {
   const id = String(body.id || "");
   if (!id) return Response.json({ ok: false, message: "Thiếu mã lịch hẹn." }, { status: 400 });
   try {
-    const currentRows = await supabaseRest(`app_kv?owner_id=eq.${OWNER_ID}&key=eq.${BOOKINGS_KEY}&select=value&limit=1`);
-    const current = compactBookings(currentRows?.[0]?.value);
+    const current = compactBookings(await readKv(BOOKINGS_KEY));
     const target = current.find((item) => item.id === id);
     if (!target) return Response.json({ ok: false, message: "Lịch hẹn không còn tồn tại trên server." }, { status: 404 });
     const deletedAt = target.deletedAt || new Date().toISOString();
@@ -375,12 +362,8 @@ export async function DELETE(request) {
       for (const provider of new Set(syncTasks.map((task) => task.target))) providerSync[provider] = { ...providerSync[provider], status: "pending", error: "" };
       return { ...item, status: "CANCELLED", assignmentStatus: "CANCELLED", cancelledAt: item.cancelledAt || deletedAt, deletedAt: item.deletedAt || deletedAt, deletedByOwner: true, providerSync, syncStatus: overallSyncStatus(providerSync), pendingSyncActions: syncTasks };
     });
-    const rows = await supabaseRest("app_kv?on_conflict=owner_id,key", {
-      method: "POST",
-      headers: { prefer: "resolution=merge-duplicates,return=representation" },
-      body: JSON.stringify([{ owner_id: OWNER_ID, key: BOOKINGS_KEY, value: next, updated_at: new Date().toISOString() }]),
-    });
-    const saved = compactBookings(rows?.[0]?.value || next);
+    await writeKv(BOOKINGS_KEY, next);
+    const saved = compactBookings(next);
     const deleted = saved.find((item) => item.id === id);
     if (!deleted?.deletedAt) throw new Error("Supabase did not persist the booking tombstone");
     return Response.json({ ok: true, value: saved, deletedId: id, deletedAt: deleted.deletedAt, syncTasks }, { headers: { "Cache-Control": "no-store, max-age=0" } });

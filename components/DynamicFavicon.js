@@ -11,7 +11,9 @@ function setFavicon(url) {
     link.rel = "icon";
     document.head.appendChild(link);
   }
-  link.href = `${url}${url.includes("?") ? "&" : "?"}favicon=${Date.now()}`;
+  // No timestamp: a new logo always gets a new URL, and the old cache-buster
+  // made every page view download the logo from Supabase again.
+  if (link.getAttribute("href") !== url) link.href = url;
 }
 
 export default function DynamicFavicon() {

@@ -1,9 +1,9 @@
 import { salonSettings, staffCatalog } from "../../../lib/serverEmail.js";
 import { isAutomationRequest } from "../../../lib/automationAuth.js";
+import { writeKv } from "../../../lib/kvStore.js";
 
 const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY;
-const OWNER_ID = String(process.env.CATALOG_OWNER_ID || "00000000-0000-0000-0000-000000000001").trim().replace(/^['\"]|['\"]$/g, "");
 const SETTINGS_KEY = "nail-japan-settings";
 
 function validDate(value) {
@@ -21,15 +21,7 @@ function timeMinutes(value) {
 
 async function saveSettings(value) {
   if (!SUPABASE_URL || !SERVICE_ROLE_KEY) throw new Error("Supabase server configuration is missing");
-  const response = await fetch(`${SUPABASE_URL}/rest/v1/app_kv?on_conflict=owner_id,key`, {
-    method: "POST",
-    cache: "no-store",
-    headers: { apikey: SERVICE_ROLE_KEY, authorization: `Bearer ${SERVICE_ROLE_KEY}`, "content-type": "application/json", prefer: "resolution=merge-duplicates,return=representation" },
-    body: JSON.stringify([{ owner_id: OWNER_ID, key: SETTINGS_KEY, value, updated_at: new Date().toISOString() }]),
-  });
-  const data = await response.json().catch(() => null);
-  if (!response.ok) throw new Error(JSON.stringify(data));
-  return data?.[0]?.value || value;
+  return writeKv(SETTINGS_KEY, value);
 }
 
 export async function POST(request) {

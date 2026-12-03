@@ -15,7 +15,7 @@ export async function POST(request) {
   const path = `public/qr/${Date.now()}-${crypto.randomUUID()}.${image.extension}`;
   const response = await fetch(`${SUPABASE_URL}/storage/v1/object/mai-beauty-assets/${path}`, {
     method: "POST",
-    headers: { apikey: SERVICE_ROLE_KEY, authorization: `Bearer ${SERVICE_ROLE_KEY}`, "content-type": image.type, "x-upsert": "false" },
+    headers: { apikey: SERVICE_ROLE_KEY, authorization: `Bearer ${SERVICE_ROLE_KEY}`, "content-type": image.type, "x-upsert": "false", "cache-control": "max-age=31536000" },
     body: image.buffer,
   });
   if (!response.ok) return Response.json({ ok: false, message: "Không thể tải ảnh QR lên." }, { status: 502 });

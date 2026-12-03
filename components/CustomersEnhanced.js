@@ -8,6 +8,7 @@ import { customers as seedCustomers } from "../lib/salonData";
 import { getKv, saveKv, supabaseReady } from "../lib/supabaseBrowser";
 import { useAccountStore } from "../lib/accountStore";
 import { escapeHtml } from "../lib/webText";
+import { shrinkImageFile } from "../lib/imageClient";
 
 const CAMPAIGN_KEY = "nail-japan-campaigns";
 const DELETED_CUSTOMERS_KEY = "nail-japan-deleted-customers";
@@ -389,7 +390,7 @@ export default function CustomersEnhanced({
     const file = event.target.files?.[0];
     if (!file) return;
     const form = new FormData();
-    form.append("file", file);
+    form.append("file", await shrinkImageFile(file));
     const response = await fetch("/api/transfer-upload", {
       method: "POST",
       body: form,

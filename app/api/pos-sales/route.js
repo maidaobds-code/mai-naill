@@ -1,21 +1,12 @@
 import { isManagementRequest, isSalonMemberRequest } from "../../../lib/serverAuth";
 
-const URL = process.env.NEXT_PUBLIC_SUPABASE_URL;
-const KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY;
-const OWNER = String(process.env.CATALOG_OWNER_ID || "00000000-0000-0000-0000-000000000001").trim().replace(/^['"]|['"]$/g, "");
+import { readKv, writeKv } from "../../../lib/kvStore.js";
+
 const KV = "nail-japan-pos-sales";
 
-async function rest(path, options = {}) {
-  if (!URL || !KEY) throw new Error("Supabase server configuration is missing");
-  const response = await fetch(`${URL}/rest/v1/${path}`, { ...options, cache: "no-store", headers: { apikey: KEY, authorization: `Bearer ${KEY}`, "content-type": "application/json", ...(options.headers || {}) } });
-  const data = await response.json().catch(() => null);
-  if (!response.ok) throw new Error("Supabase request failed");
-  return data;
-}
-
 async function readSales() {
-  const rows = await rest(`app_kv?owner_id=eq.${encodeURIComponent(OWNER)}&key=eq.${KV}&select=value&limit=1`);
-  return Array.isArray(rows?.[0]?.value) ? rows[0].value : [];
+  const value = await readKv(KV);
+  return Array.isArray(value) ? value : [];
 }
 
 export async function GET(request) {
@@ -39,7 +30,7 @@ export async function POST(request) {
       const storedIds = new Set(stored.map((sale) => String(sale?.id)));
       value = [...stored.map((sale) => incoming.get(String(sale?.id)) || sale), ...[...incoming.values()].filter((sale) => !storedIds.has(String(sale.id)))];
     }
-    await rest("app_kv?on_conflict=owner_id,key", { method: "POST", headers: { prefer: "resolution=merge-duplicates" }, body: JSON.stringify([{ owner_id: OWNER, key: KV, value, updated_at: new Date().toISOString() }]) });
+    await writeKv(KV, value);
     return Response.json({ ok: true, value });
   } catch { return Response.json({ ok: false, message: "Không thể lưu dữ liệu thanh toán." }, { status: 500 }); }
 }

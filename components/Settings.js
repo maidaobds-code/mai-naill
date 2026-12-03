@@ -7,6 +7,7 @@ import { preserveManualTranslations } from "../lib/manualTranslations";
 import { useEffect, useState } from "react";
 import { tx } from "../lib/i18nClean";
 import { supabaseReady } from "../lib/supabaseBrowser";
+import { shrinkImageFile } from "../lib/imageClient";
 import StaffManagement from "./StaffManagement";
 import BotTasks from "./BotTasks";
 import PrinterManager from "./PrinterManager";
@@ -309,7 +310,8 @@ export default function Settings({ language = "vi", initialPanel }) {
     setQrUploadError("");
     try {
       const body = new FormData();
-      body.append("file", file);
+      // The logo is shown in the sidebar and as favicon; 512px is plenty.
+      body.append("file", await shrinkImageFile(file, { maxSize: 512, quality: 0.9 }));
       body.append("kind", "logo");
       const response = await fetch("/api/image-upload", { method: "POST", body });
       const result = await response.json().catch(() => ({}));

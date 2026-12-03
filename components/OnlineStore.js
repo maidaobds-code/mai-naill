@@ -5,6 +5,7 @@ import { useBookingStore } from "../lib/bookingStore";
 import GroupedBooking from "./GroupedBooking";
 import { japanToday } from "../lib/bookingMenu";
 import { fetchSharedJson, PUBLIC_SETTINGS_URL, startVisiblePolling } from "../lib/polling";
+import { shrinkImageFile } from "../lib/imageClient";
 import { useProductCatalog, useServiceCatalog, useBookingOptionCatalog } from "../lib/catalogStore";
 import { useStoreOrders } from "../lib/orderStore";
 import { getAppSettings } from "./Settings";
@@ -318,7 +319,7 @@ export default function OnlineStore({
     setTransferUploadError("");
     try {
       const body = new FormData();
-      body.append("file", file);
+      body.append("file", await shrinkImageFile(file, { maxSize: 1600, quality: 0.85 }));
       const response = await fetch("/api/transfer-upload", {
         method: "POST",
         body,

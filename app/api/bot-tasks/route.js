@@ -1,18 +1,14 @@
 import { isAdminRequest, isOwnerRequest } from "../../../lib/serverAuth.js";
+import { readKv, writeKv } from "../../../lib/kvStore.js";
 
-const URL = process.env.NEXT_PUBLIC_SUPABASE_URL;
-const KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY;
-const OWNER = String(process.env.CATALOG_OWNER_ID || "00000000-0000-0000-0000-000000000001").replace(/^['\"]|['\"]$/g, "");
 const BOOKING_KEY = "nail-japan-bookings";
 const allowed = (request) => isAdminRequest(request) || isOwnerRequest(request);
 async function read() {
-  const response = await fetch(`${URL}/rest/v1/app_kv?owner_id=eq.${OWNER}&key=eq.${BOOKING_KEY}&select=value&limit=1`, { cache: "no-store", headers: { apikey: KEY, authorization: `Bearer ${KEY}` } });
-  const rows = await response.json();
-  return Array.isArray(rows?.[0]?.value) ? rows[0].value : [];
+  const value = await readKv(BOOKING_KEY);
+  return Array.isArray(value) ? value : [];
 }
 async function save(value) {
-  const response = await fetch(`${URL}/rest/v1/app_kv?on_conflict=owner_id,key`, { method: "POST", headers: { apikey: KEY, authorization: `Bearer ${KEY}`, "content-type": "application/json", prefer: "resolution=merge-duplicates" }, body: JSON.stringify([{ owner_id: OWNER, key: BOOKING_KEY, value, updated_at: new Date().toISOString() }]) });
-  if (!response.ok) throw new Error("Không thể lưu trạng thái tác vụ bot");
+  try { await writeKv(BOOKING_KEY, value); } catch { throw new Error("Không thể lưu trạng thái tác vụ bot"); }
 }
 function flatten(bookings) { return bookings.flatMap((booking) => (Array.isArray(booking.pendingSyncActions) ? booking.pendingSyncActions : []).map((task) => ({ ...task, bookingId: booking.id, booking }))); }
 export async function GET(request) {

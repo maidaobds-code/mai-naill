@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { useAccountStore } from "../lib/accountStore";
 import { fetchSharedJson, PUBLIC_SETTINGS_URL } from "../lib/polling";
+import { shrinkImageFile } from "../lib/imageClient";
 import { useStoreOrders } from "../lib/orderStore";
 import { useBookingStore } from "../lib/bookingStore";
 import { languages, tx } from "../lib/i18nClean";
@@ -302,7 +303,7 @@ export function CustomerProfile({ language = "vi", onClose }) {
     setImageUploadError("");
     try {
       const body = new FormData();
-      body.append("file", file);
+      body.append("file", await shrinkImageFile(file, { maxSize: 1600, quality: 0.85 }));
       const response = await fetch("/api/transfer-upload", { method: "POST", body });
       const result = await response.json().catch(() => ({}));
       if (!response.ok || !result.url) throw new Error(result.message || imageCopy.error);

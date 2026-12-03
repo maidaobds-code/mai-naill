@@ -2,50 +2,24 @@ import { managementEmails, productCatalog, sendEmail } from "../../../lib/server
 import { escapeHtml } from "../../../lib/webText.js";
 import { isSalonMemberRequest, safeEqual } from "../../../lib/serverAuth.js";
 import { cleanText, isStrongToken, requestTokens } from "../../../lib/publicAccess.js";
+import { readKvMany, writeKvMany } from "../../../lib/kvStore.js";
 
 const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL;
-const SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY;
-const ORDERS_OWNER_ID = String(process.env.CATALOG_OWNER_ID || "00000000-0000-0000-0000-000000000001").trim().replace(/^['"]|['"]$/g, "");
 const ORDERS_KEY = "nail-japan-store-orders";
 const DELETED_ORDERS_KEY = "nail-japan-store-deleted-orders";
 const TOKEN_HEADER = "x-order-tokens";
 const TRANSFER_PREFIX = `${SUPABASE_URL}/storage/v1/object/public/mai-beauty-assets/public/transfers/`;
 const LOCKED_STATUSES = ["Shipping", "Delivered", "Completed", "Cancelled"];
 
-async function supabaseRest(path, options = {}) {
-  if (!SUPABASE_URL || !SERVICE_ROLE_KEY) throw new Error("Supabase server configuration is missing");
-  const response = await fetch(`${SUPABASE_URL}/rest/v1/${path}`, {
-    ...options,
-    cache: "no-store",
-    headers: {
-      apikey: SERVICE_ROLE_KEY,
-      authorization: `Bearer ${SERVICE_ROLE_KEY}`,
-      "content-type": "application/json",
-      ...(options.headers || {}),
-    },
-  });
-  const text = await response.text();
-  const data = text ? JSON.parse(text) : null;
-  if (!response.ok) throw new Error(JSON.stringify(data));
-  return data;
-}
-
 async function readState() {
-  const rows = await supabaseRest(`app_kv?owner_id=eq.${encodeURIComponent(ORDERS_OWNER_ID)}&key=in.(${ORDERS_KEY},${DELETED_ORDERS_KEY})&select=key,value`);
-  const orders = rows?.find((row) => row.key === ORDERS_KEY)?.value;
-  const deleted = rows?.find((row) => row.key === DELETED_ORDERS_KEY)?.value;
+  const rows = await readKvMany([ORDERS_KEY, DELETED_ORDERS_KEY]);
+  const orders = rows.get(ORDERS_KEY);
+  const deleted = rows.get(DELETED_ORDERS_KEY);
   return { orders: Array.isArray(orders) ? orders : [], deletedIds: new Set((Array.isArray(deleted) ? deleted : []).map(String)) };
 }
 
 async function writeState(orders, deletedIds) {
-  await supabaseRest("app_kv?on_conflict=owner_id,key", {
-    method: "POST",
-    headers: { prefer: "resolution=merge-duplicates,return=minimal" },
-    body: JSON.stringify([
-      { owner_id: ORDERS_OWNER_ID, key: ORDERS_KEY, value: orders, updated_at: new Date().toISOString() },
-      { owner_id: ORDERS_OWNER_ID, key: DELETED_ORDERS_KEY, value: [...deletedIds], updated_at: new Date().toISOString() },
-    ]),
-  });
+  await writeKvMany({ [ORDERS_KEY]: orders, [DELETED_ORDERS_KEY]: [...deletedIds] });
 }
 
 function ownsOrder(order, tokens) {
