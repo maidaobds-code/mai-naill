@@ -2422,3 +2422,79 @@ select[data-language] option { background: #fff; color: #302537; text-shadow: no
 @media(max-width:560px){.serviceEditorModal{width:calc(100vw - 20px);max-height:calc(100vh - 20px);padding:18px}.serviceEditorModal .staffForm{grid-template-columns:1fr;gap:12px}.serviceEditorModal .localizedEditorInput{min-height:82px;height:82px}.serviceEditorModal .localizedEditor:has(.localizedEditorInput:not(textarea)) .localizedEditorInput{height:44px;min-height:44px}.serviceEditorModal .serviceEditorModalActions{position:sticky;bottom:-18px;background:#fff;padding-bottom:18px}.serviceEditorModal .serviceEditorModalActionButtons{gap:7px}}
 .reportPeriodToolbar{display:flex;align-items:end;gap:12px;flex-wrap:wrap}.reportPeriodButtons{display:flex;gap:8px}.reportPeriodToolbar label,.cashReconciliation label{display:grid;gap:6px;font-size:12px;font-weight:800;color:var(--muted)}.reportPeriodToolbar input,.cashReconciliation input{border:1px solid var(--line);border-radius:10px;padding:10px;background:#fff;font:inherit;color:var(--ink)}.reportCashSummary{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}.reportCashSummary div{padding:14px;border:1px solid var(--line);border-radius:14px;background:#faf9fc}.reportCashSummary span,.reportCashSummary strong{display:block}.reportCashSummary span{color:var(--muted);font-size:13px}.reportCashSummary strong{font-size:20px;margin-top:6px}.cashReconciliation{display:flex;align-items:end;gap:12px;flex-wrap:wrap;margin-top:16px;padding-top:16px;border-top:1px solid var(--line)}.cashReconciliation .successNote,.cashReconciliation .errorNote{margin:0}.errorNote{color:#991b1b;background:#fee2e2;border-radius:10px;padding:10px;font-size:12px}
 .reportBars{display:flex;align-items:end;gap:8px;min-height:220px;padding:16px 4px 0;overflow-x:auto}.reportBarItem{display:grid;grid-template-rows:auto 170px auto;gap:6px;align-items:end;min-width:58px;text-align:center}.reportBarItem strong{font-size:10px;white-space:nowrap;transform:rotate(-45deg);transform-origin:center}.reportBarTrack{height:170px;display:flex;align-items:end;justify-content:center;background:linear-gradient(to top,#eef2ff 1px,transparent 1px) 0 0/100% 25%;border-bottom:1px solid var(--line)}.reportBarTrack i{display:block;width:28px;border-radius:8px 8px 0 0;background:linear-gradient(#8b5cf6,#6d28d9);min-height:4px}.reportBarItem small{color:var(--muted)}.reportRank{position:relative;display:grid;grid-template-columns:1fr auto;gap:8px;padding:11px 0;border-bottom:1px solid var(--line)}.reportRank span,.reportRank strong{position:relative;z-index:1}.reportRank i{position:absolute;left:0;bottom:0;height:3px;background:#8b5cf6;border-radius:3px}
+
+/* ===== Nút nổi bật + hiệu ứng nhấn cho tất cả nút ===== */
+button,
+[role="button"],
+.primary,
+.ghost {
+  cursor: pointer;
+  transition: transform 0.08s ease, box-shadow 0.15s ease, filter 0.15s ease, background-color 0.15s ease, border-color 0.15s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+
+button:not(:disabled):hover,
+[role="button"]:hover {
+  filter: brightness(0.96);
+}
+
+/* Đang nhấn: lún xuống + tối màu + bóng trong */
+button:not(:disabled):active,
+[role="button"]:active {
+  transform: translateY(1px) scale(0.97);
+  filter: brightness(0.88);
+  box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.22) !important;
+}
+
+/* Bàn phím: viền rõ khi focus */
+button:focus-visible,
+[role="button"]:focus-visible {
+  outline: 3px solid #f59e0b;
+  outline-offset: 2px;
+}
+
+button:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+/* Nút dạng bật/tắt: trạng thái ĐÃ chọn nổi rõ */
+button.active,
+button[aria-pressed="true"],
+button[aria-expanded="true"] {
+  outline: 2px solid #6d28d9;
+  outline-offset: -2px;
+  font-weight: 800;
+}
+
+/* Nút Thanh toán & in */
+.nailComplete {
+  background: linear-gradient(135deg, #16a34a, #15803d) !important;
+  color: #fff !important;
+  border: 0 !important;
+  padding: 15px 16px !important;
+  font-size: 17px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  box-shadow: 0 6px 18px rgba(22, 163, 74, 0.35);
+}
+
+.nailComplete:not(:disabled):hover {
+  filter: brightness(1.06);
+  box-shadow: 0 8px 22px rgba(22, 163, 74, 0.45);
+}
+
+/* Nút In hóa đơn / 領収書 */
+.nailReceiptButtons button {
+  background: #2563eb !important;
+  border-color: #1d4ed8 !important;
+  color: #fff !important;
+  font-weight: 800;
+  box-shadow: 0 4px 12px rgba(37, 99, 235, 0.3);
+}
+
+.nailReceiptButtons button + button {
+  background: #ea580c !important;
+  border-color: #c2410c !important;
+  box-shadow: 0 4px 12px rgba(234, 88, 12, 0.3);
+}
