@@ -144,7 +144,8 @@ export default function Checkout({ label = "POS / Checkout", appointmentId = "",
   const orderDiscount = order.orderDiscountType === "percent" ? Math.round(subtotal * Number(order.orderDiscountValue || 0) / 100) : Number(order.orderDiscountValue || 0);
   const taxableSubtotal = Math.max(0, subtotal - orderDiscount);
   const taxMode = settings.taxMode || "exclusive";
-  const taxRate = Number(settings.taxRate || 10);
+  // The rate set in Settings (0 is a valid rate); 10% only if never set.
+  const taxRate = settings.taxRate === "" || settings.taxRate === null || settings.taxRate === undefined || !Number.isFinite(Number(settings.taxRate)) ? 10 : Number(settings.taxRate);
   const tax = taxMode === "inclusive" ? Math.round(taxableSubtotal - taxableSubtotal / (1 + taxRate / 100)) : Math.round(taxableSubtotal * taxRate / 100);
   const total = taxMode === "inclusive" ? taxableSubtotal : taxableSubtotal + tax;
   const paid = order.payments.filter((payment) => payment.confirmed !== false).reduce((sum, payment) => sum + Number(payment.amount || 0), 0);
