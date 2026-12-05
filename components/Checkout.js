@@ -7,7 +7,8 @@ import { useStaffStore } from "../lib/staffStore";
 import { tx } from "../lib/i18nClean";
 import { defaultSettings, getAppSettings } from "./Settings";
 import PrinterManager from "./PrinterManager";
-import { getPrinterSettings, printStarReceipt } from "../lib/starPrinter";
+import { getPrinterSettings, printStarReceipt, receiptLogoUrl, receiptStore } from "../lib/starPrinter";
+import ReceiptPaper from "./ReceiptPaper";
 
 const CHECKOUT_KEY = "nail-japan-pos-sales";
 const DRAFT_KEY = "nail-japan-pos-draft";
@@ -152,6 +153,9 @@ export default function Checkout({ label = "POS / Checkout", appointmentId = "",
   const change = Math.max(0, cashReceived - total);
   const confirmedPayments = order.payments.filter((payment) => payment.confirmed !== false && Number(payment.amount || 0) > 0);
   const paymentMethodText = confirmedPayments.map((payment) => paymentLabel(payment.method, paymentMethods)).join(" + ");
+  // What gets printed: the current order with its live totals.
+  const printSale = { ...order, subtotal, orderDiscount, tax, total, paid, remaining, change, cashReceived, paymentMethodText, taxSnapshot: { mode: taxMode, rate: taxRate, amount: tax } };
+  const printShop = receiptStore(settings);
   const existingPaidAppointment = order.appointmentId && getStoredPosSales().find((sale) => sale.appointmentId === order.appointmentId && sale.paymentStatus === "Paid");
 
   function updateOrder(patch) {
@@ -319,10 +323,10 @@ export default function Checkout({ label = "POS / Checkout", appointmentId = "",
     }
   }
 
-  async function printDocument(type, sale = order, openDrawer = false) {
+  async function printDocument(type, sale = printSale, openDrawer = false) {
     setPrintMode(type);
     const printerMode = getPrinterSettings().mode;
-    if (printerMode === "passprnt" || printerMode === "webprnt" || (type === "receipt" && printerMode === "star-usb")) {
+    if (printerMode === "passprnt" || printerMode === "webprnt" || printerMode === "star-usb") {
       try { const result = await printStarReceipt(sale, settings, { openDrawer, documentType:type }); setDrawerNotice(result?.handedOff ? "Đã chuyển lệnh sang Star PassPRNT; chờ kết quả từ ứng dụng in." : "Star mPOP: đã in."); return; }
       catch (printError) { setError(`Star mPOP: ${printError?.message || "Print failed"}`); return; }
     }
@@ -453,57 +457,10 @@ export default function Checkout({ label = "POS / Checkout", appointmentId = "",
         <button onClick={() => printDocument("ryoshusho")}>▣ {tr("reprintRyoshusho")}</button>
       </div>
 
-      <div className={`printDocument printReceipt ${printMode === "receipt" ? "active" : ""}`}>
-        
-        <div className="printPaper">
-          <div className="printStore">
-            {(getPrinterSettings().printerLogoUrl || settings.logoUrl) && <img className="printLogo" src={getPrinterSettings().printerLogoUrl || settings.logoUrl} alt={settings.salonName || "Mai Beauty Salon"} />}
-            <strong>{settings.salonName || "Mai Beauty Salon"}</strong>
-            <span>{settings.address || "Tokyo, Japan"}</span>
-            <span>{settings.phone || ""}</span>
-          </div>
-          <div className="printMeta"><span>{new Date().toLocaleDateString("ja-JP")}</span><span>#{order.receiptNumber || order.orderNumber || "POS"}</span></div>
-          <h3>お支払い</h3>
-          <div className="printItems">{order.lines.map((line) => <p key={line.id}><span>{line.name} × {line.quantity}</span><strong>{yen(lineTotal(line))}</strong></p>)}</div>
-          <div className="printRule" />
-	          <p><span>小計</span><strong>{yen(subtotal)}</strong></p>
-	          <p><span>{receiptCopy.discount} {order.orderDiscountType === "percent" && Number(order.orderDiscountValue || 0) > 0 ? `(${order.orderDiscountValue}%)` : ""}</span><strong>- {yen(orderDiscount)}</strong></p>
-	          <p><span>合計</span><strong>{yen(total)}</strong></p>
-	          <p><span>お預かり</span><strong>{yen(cashReceived)}</strong></p>
-	          <p><span>残額</span><strong>{yen(remaining)}</strong></p>
-	          <p><span>{paymentMethodText || tr("paymentMethods")}</span><strong>{yen(paid)}</strong></p>
-	          <p><span>お釣り</span><strong>{yen(change)}</strong></p>
-          <div className="printRule" />
-	          <p className="printTaxSummary"><span>{receiptCopy.tax} {taxRate}%</span><span>{receiptCopy.taxBase} {yen(Math.max(0, taxableSubtotal - tax))}</span><strong>{receiptCopy.taxAmount} {yen(tax)}</strong></p>
-        </div>
-      </div>
+      <ReceiptPaper sale={printSale} store={printShop} documentType="receipt" logoUrl={receiptLogoUrl(printShop)} active={printMode === "receipt"} />
+      <ReceiptPaper sale={printSale} store={printShop} documentType="ryoshusho" logoUrl={receiptLogoUrl(printShop)} active={printMode === "ryoshusho"} />
 
-      <div className={`printDocument printRyoshusho ${printMode === "ryoshusho" ? "active" : ""}`}>
-        
-        <div className="printPaper">
-          <div className="printStore">
-            {(getPrinterSettings().printerLogoUrl || settings.logoUrl) && <img className="printLogo" src={getPrinterSettings().printerLogoUrl || settings.logoUrl} alt={settings.salonName || "Mai Beauty Salon"} />}
-            <strong>{settings.salonName || "Mai Beauty Salon"}</strong>
-            <span>{settings.address || "Tokyo, Japan"}</span>
-            <span>{settings.phone || ""}</span>
-          </div>
-          <h3>領収書</h3>
-          <p className="printRecipient"><span>&nbsp;</span><strong>様</strong></p>
-          <div className="printRule" />
-          <p><span>{new Date().toLocaleDateString("ja-JP")}</span><strong>{paymentMethodText || "現金"}</strong></p>
-          <div className="printRule" />
-	          <p><span>小計</span><strong>{yen(subtotal)}</strong></p>
-	          <p><span>{receiptCopy.discount} {order.orderDiscountType === "percent" && Number(order.orderDiscountValue || 0) > 0 ? `(${order.orderDiscountValue}%)` : ""}</span><strong>- {yen(orderDiscount)}</strong></p>
-	          <p className="printTotal"><span>合計</span><strong>{yen(total)}</strong></p>
-	          <p><span>お預かり</span><strong>{yen(cashReceived)}</strong></p>
-	          <p><span>残額</span><strong>{yen(remaining)}</strong></p>
-          <p><span>但し書き</span><strong>ネイルサービス代として</strong></p>
-	          <div className="printTaxGrid"><span>税率</span><span>{receiptCopy.taxBase}</span><span>{receiptCopy.taxAmount}</span><span>{receiptCopy.total}</span><span>{taxRate}%</span><span>{yen(Math.max(0, taxableSubtotal - tax))}</span><span>{yen(tax)}</span><span>{yen(total)}</span></div>
-          <small>領収書番号: {order.receiptNumber || order.orderNumber || "POS"}</small>
-        </div>
-      </div>
-
-	      {historyOpen && <div className="posHistoryOverlay"><div className="posHistoryModal"><div className="posHistoryHeader"><div><span>PAYMENT HISTORY</span><h2>{tr("paymentHistory")}</h2></div><button onClick={() => setHistoryOpen(false)}>{tc("close")}</button></div><div className="posHistoryList">{posHistory.length ? posHistory.map((sale) => <div className="posHistoryItem" key={sale.id}><button type="button" onClick={() => { setOrder({ ...sale, status: "Reopened" }); setHistoryOpen(false); }}><strong>{sale.customer || "-"}</strong><span>{sale.orderNumber || sale.receiptNumber} · {new Date(sale.issuedAt || Date.now()).toLocaleString("ja-JP")}</span><em>{yen(sale.total)}</em></button><div className="posHistoryActions"><button type="button" onClick={() => printHistorySale(sale, "receipt")}>{tr("reprintReceipt")}</button><button type="button" onClick={() => printHistorySale(sale, "ryoshusho")}>{tr("reprintRyoshusho")}</button></div></div>) : <p className="mutedText">{tr("emptyHistory")}</p>}</div></div></div>}
+      {historyOpen && <div className="posHistoryOverlay"><div className="posHistoryModal"><div className="posHistoryHeader"><div><span>PAYMENT HISTORY</span><h2>{tr("paymentHistory")}</h2></div><button onClick={() => setHistoryOpen(false)}>{tc("close")}</button></div><div className="posHistoryList">{posHistory.length ? posHistory.map((sale) => <div className="posHistoryItem" key={sale.id}><button type="button" onClick={() => { setOrder({ ...sale, status: "Reopened" }); setHistoryOpen(false); }}><strong>{sale.customer || "-"}</strong><span>{sale.orderNumber || sale.receiptNumber} · {new Date(sale.issuedAt || Date.now()).toLocaleString("ja-JP")}</span><em>{yen(sale.total)}</em></button><div className="posHistoryActions"><button type="button" onClick={() => printHistorySale(sale, "receipt")}>{tr("reprintReceipt")}</button><button type="button" onClick={() => printHistorySale(sale, "ryoshusho")}>{tr("reprintRyoshusho")}</button></div></div>) : <p className="mutedText">{tr("emptyHistory")}</p>}</div></div></div>}
     </section>
   );
 }

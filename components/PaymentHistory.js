@@ -4,7 +4,8 @@ import { useEffect, useMemo, useState } from "react";
 import { tx } from "../lib/i18nClean";
 import { getSharedPosSales, getStoredPosSales, saveSharedPosSales } from "./Checkout";
 import PrinterManager from "./PrinterManager";
-import { getPrinterSettings, printStarReceipt } from "../lib/starPrinter";
+import { getPrinterSettings, printStarReceipt, receiptLogoUrl, receiptStore } from "../lib/starPrinter";
+import ReceiptPaper from "./ReceiptPaper";
 import { staff } from "../lib/salonData";
 import { startVisiblePolling } from "../lib/polling";
 import { useStaffStore } from "../lib/staffStore";
@@ -155,7 +156,7 @@ export default function PaymentHistory({ language = "vi" }) {
     if (!selected || printing) return;
     setPrinting(true);
     setNotice("");
-    if (["star-usb","passprnt"].includes(getPrinterSettings().mode)) {
+    if (["star-usb","passprnt","webprnt"].includes(getPrinterSettings().mode)) {
       try {
         const result = await printStarReceipt(selected, selected.storeSnapshot || {}, {
           openDrawer: false,
@@ -174,8 +175,8 @@ export default function PaymentHistory({ language = "vi" }) {
 
   async function printDocumentType(type) {
     setNotice("");setPrintMode(type);
-    if(getPrinterSettings().mode === "passprnt"){
-      try{await printStarReceipt(selected,selected.storeSnapshot||{}, {openDrawer:false,documentType:type});setNotice("Đã chuyển lệnh sang Star PassPRNT.");}catch(error){setNotice(error.message);}
+    if(["star-usb","passprnt","webprnt"].includes(getPrinterSettings().mode)){
+      try{const result=await printStarReceipt(selected,selected.storeSnapshot||{}, {openDrawer:false,documentType:type});setNotice(result?.handedOff?"Đã chuyển lệnh sang Star PassPRNT.":"Star mPOP: OK");}catch(error){setNotice(error.message);}
       return;
     }
     window.setTimeout(()=>window.print(),80);
@@ -317,73 +318,8 @@ export default function PaymentHistory({ language = "vi" }) {
                 </p>
               ))}
             </div>
-            <div className={`printDocument ${printMode === "receipt" ? "active" : ""} paymentHistoryPrintDocument`}>
-              <div className="printPaper">
-                <div className="printStore">
-                  {(getPrinterSettings().printerLogoUrl || selected.storeSnapshot?.logoUrl) && <img className="printLogo" src={getPrinterSettings().printerLogoUrl || selected.storeSnapshot.logoUrl} alt={selected.storeSnapshot?.salonName || "Mai Beauty Salon"} />}
-                  <strong>
-                    {selected.storeSnapshot?.salonName || "Mai Beauty Salon"}
-                  </strong>
-                  <span>{selected.storeSnapshot?.address || ""}</span>
-                  <span>{selected.storeSnapshot?.phone || ""}</span>
-                </div>
-                <div className="printMeta">
-                  <span>
-                    {new Date(selected.issuedAt || Date.now()).toLocaleString(
-                      "ja-JP",
-                    )}
-                  </span>
-                  <span>#{selected.receiptNumber || selected.orderNumber}</span>
-                </div>
-                <div className="printItems">
-                  {(selected.lines || []).map((line) => (
-                    <p key={line.id}>
-                      <span>
-                        {line.name} × {line.quantity || 1}
-                      </span>
-                      <strong>
-                        {yen(
-                          Number(line.unitPrice || 0) *
-                            Number(line.quantity || 1) -
-                            Number(line.discountValue || 0),
-                        )}
-                      </strong>
-                    </p>
-                  ))}
-                </div>
-                <div className="printRule" />
-                <p className="printTotal">
-                  <span>{c.total}</span>
-                  <strong>{yen(selected.total)}</strong>
-                </p>
-                <p>
-                  <span>{c.method}</span>
-                  <strong>{selected.paymentMethodText || "-"}</strong>
-                </p>
-                <p><span>Đã nhận</span><strong>{yen(selected.cashReceived || selected.paid)}</strong></p>
-                <p><span>Còn thiếu</span><strong>{yen(Math.max(0, Number(selected.total || 0) - Number(selected.paid || 0)))}</strong></p>
-                <p><span>Tiền thừa</span><strong>{yen(selected.change)}</strong></p>
-              </div>
-            </div>
-            <div className={`printDocument ${printMode === "ryoshusho" ? "active" : ""} paymentHistoryPrintDocument printRyoshusho`}>
-              <div className="printPaper">
-                <div className="printStore">
-                  {(getPrinterSettings().printerLogoUrl || selected.storeSnapshot?.logoUrl) && <img className="printLogo" src={getPrinterSettings().printerLogoUrl || selected.storeSnapshot.logoUrl} alt={selected.storeSnapshot?.salonName || "Mai Beauty Salon"} />}
-                  <strong>{selected.storeSnapshot?.salonName || "Mai Beauty Salon"}</strong>
-                  <span>{selected.storeSnapshot?.address || ""}</span>
-                  <span>{selected.storeSnapshot?.phone || ""}</span>
-                </div>
-                <h3>領収書</h3>
-                <p className="printRecipient"><span>{selected.customer || ""}</span><strong>様</strong></p>
-                <div className="printRule" />
-                <p><span>{new Date(selected.issuedAt || Date.now()).toLocaleDateString("ja-JP")}</span><strong>{selected.paymentMethodText || "現金"}</strong></p>
-                <div className="printRule" />
-                <p><span>小計</span><strong>{yen((selected.lines || []).reduce((sum, line) => sum + Number(line.unitPrice || 0) * Number(line.quantity || 1) - Number(line.discountValue || 0), 0))}</strong></p>
-                <p className="printTotal"><span>合計</span><strong>{yen(selected.total)}</strong></p>
-                <p><span>但し書き</span><strong>ネイルサービス代として</strong></p>
-                <small>領収書番号: {selected.receiptNumber || selected.orderNumber}</small>
-              </div>
-            </div>
+            <ReceiptPaper sale={selected} store={receiptStore(selected.storeSnapshot)} documentType="receipt" logoUrl={receiptLogoUrl(receiptStore(selected.storeSnapshot))} active={printMode === "receipt"} />
+            <ReceiptPaper sale={selected} store={receiptStore(selected.storeSnapshot)} documentType="ryoshusho" logoUrl={receiptLogoUrl(receiptStore(selected.storeSnapshot))} active={printMode === "ryoshusho"} />
           </aside>
         )}
       </div>

@@ -533,6 +533,17 @@ export default function Settings({ language = "vi", initialPanel }) {
               />
             </label>
             <label>
+              {tr("invoiceNumber")}
+              <input
+                value={settings.invoiceNumber || ""}
+                onChange={(event) =>
+                  update("invoiceNumber", event.target.value)
+                }
+                placeholder="T1234567890123"
+              />
+              <small className="mutedText">{tr("invoiceNumberHint")}</small>
+            </label>
+            <label>
               {tc("email")}
               <input
                 type="email"
@@ -602,16 +613,6 @@ export default function Settings({ language = "vi", initialPanel }) {
                 <option value="exclusive">{tr("taxExclusive")}</option>
                 <option value="inclusive">{tr("taxInclusive")}</option>
               </select>
-            </label>
-            <label>
-              {tr("invoiceNumber")}
-              <input
-                value={settings.invoiceNumber}
-                onChange={(event) =>
-                  update("invoiceNumber", event.target.value)
-                }
-                placeholder="T..."
-              />
             </label>
             <label>
               {tr("cancelLimit")}

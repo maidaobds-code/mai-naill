@@ -492,7 +492,7 @@ export default function Orders({ language = "vi" }) {
                       <span>
                         {selected.storeSnapshot?.address || "Tokyo, Japan"}
                       </span>
-                      <span>{selected.storeSnapshot?.phone || ""}</span>
+                      <span>{selected.storeSnapshot?.phone || ""}</span>{(selected.storeSnapshot?.invoiceNumber || currentStoreSettings.invoiceNumber) && <span>登録番号 {selected.storeSnapshot?.invoiceNumber || currentStoreSettings.invoiceNumber}</span>}
                     </div>
                     <div className="printMeta">
                       <span>
@@ -566,7 +566,7 @@ export default function Orders({ language = "vi" }) {
                       <span>
                         {selected.storeSnapshot?.address || "Tokyo, Japan"}
                       </span>
-                      <span>{selected.storeSnapshot?.phone || ""}</span>
+                      <span>{selected.storeSnapshot?.phone || ""}</span>{(selected.storeSnapshot?.invoiceNumber || currentStoreSettings.invoiceNumber) && <span>登録番号 {selected.storeSnapshot?.invoiceNumber || currentStoreSettings.invoiceNumber}</span>}
                     </div>
                     <h3>領収書</h3>
                     <p className="printRecipient">

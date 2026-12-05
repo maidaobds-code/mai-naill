@@ -1067,6 +1067,32 @@ section.nailPosPanel .nailPaymentRow {
   text-align: left;
 }
 
+/* Shared receipt layout (components/ReceiptPaper.js). Sizes mirror the
+   Star mPOP picture: 384 dots across 48 mm, i.e. 8 dots per mm. */
+.receiptSheet {
+  width: 58mm;
+  max-width: 58mm;
+  padding: 3mm 5mm;
+  font-family: "Helvetica Neue", Arial, "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic", "Meiryo", "Noto Sans JP", sans-serif;
+  color: #000;
+  line-height: 1.32;
+}
+.receiptSheet .size-s { font-size: 2.5mm; }
+.receiptSheet .size-m { font-size: 2.9mm; }
+.receiptSheet .size-l { font-size: 3.6mm; }
+.receiptSheet .size-xl { font-size: 4.75mm; letter-spacing: .08em; }
+.receiptSheet .bold { font-weight: 700; }
+.receiptSheetLogo { display: block; max-width: 25mm; max-height: 19mm; object-fit: contain; margin: 0 auto 1.3mm; }
+.receiptSheetText { text-align: center; margin: 0 0 .25mm; overflow-wrap: anywhere; }
+.receiptSheetText.left { text-align: left; }
+.receiptSheetGap { height: 1.25mm; }
+.receiptSheetRule { height: .25mm; margin: .75mm 0 1mm; background: #000; }
+.receiptSheetRule.strong { height: .4mm; }
+.receiptSheetPair { display: flex; justify-content: space-between; align-items: flex-start; gap: 1.5mm; margin: 0 0 .4mm; }
+.receiptSheetPair span:first-child { overflow-wrap: anywhere; }
+.receiptSheetPair span:last-child { white-space: nowrap; text-align: right; }
+.receiptSheetPair.underline { border-bottom: .25mm solid #000; padding-bottom: .4mm; margin-bottom: .75mm; }
+
 @media print {
   html,
   body {
