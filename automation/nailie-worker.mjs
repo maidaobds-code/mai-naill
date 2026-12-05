@@ -12,6 +12,7 @@ import process from "node:process";
 import { spawn } from "node:child_process";
 import { chromium } from "playwright";
 import { awaitTaskCompletion } from "./task-guard.mjs";
+import { detailFields, nailieBookingDetails } from "./booking-details.mjs";
 import { isExpiredCapacityTask } from "../lib/syncTaskExpiry.js";
 import { cancelledAfterCompleteSweep, createTieredScanPlanner, currentLoginCredentials, dateKey, waitBeforeOperation as waitWithOperationDelay } from "./worker-utils.mjs";
 import { cdpAlive, clearProfileCaches, createFailureBackoff, killProfileChrome, lightweightChromeFlags, nightlyRecycleDue, recycleAndExit, rotateLog, startStallWatchdog } from "./chrome-health.mjs";
@@ -328,13 +329,14 @@ function tokyoParts(value) {
   return { date: `${parts.year}-${parts.month}-${parts.day}`, time: `${parts.hour}:${parts.minute}` };
 }
 
+let loggedNailieFields = false;
 async function scanExternalBookings(page, date) {
   const responsePromise = page.waitForResponse((response) => response.url().includes("/api/v1/bookings?page=1&limit=10000"), { timeout: 20_000 });
   await page.goto(`https://salon.nailie.jp/mysalon/staff-schedule?page=1&date=${date}&showBooking=true`, { waitUntil: "domcontentloaded", timeout: 45_000 });
   const response = await responsePromise;
   const payload = await response.json();
   const records = Array.isArray(payload?.data?.data) ? payload.data.data : [];
-  const fingerprint = JSON.stringify(records.map((record) => ({ id: record.id, status: record.status, start: record.startTime, end: record.endTime, updated: record.updatedAt, orders: record.orders?.map((item) => [item?.staff?.id, item?.serviceName]) })).sort((a, b) => String(a.id).localeCompare(String(b.id))));
+  const fingerprint = JSON.stringify(records.map((record) => ({ id: record.id, status: record.status, start: record.startTime, end: record.endTime, updated: record.updatedAt, orders: record.orders?.map((item) => [item?.staff?.id, item?.serviceName]), details: nailieBookingDetails(record) })).sort((a, b) => String(a.id).localeCompare(String(b.id))));
   if (observedFingerprints.get(date) === fingerprint) {
     log("Nailie schedule unchanged; skipping sync", date);
     try {
@@ -357,13 +359,15 @@ async function scanExternalBookings(page, date) {
     const start = tokyoParts(record.startTime);
     const end = tokyoParts(record.endTime);
     const services = [...new Set((record.orders || []).map((item) => String(item.serviceName || item.service?.name || "").trim()).filter(Boolean))];
+    const details = nailieBookingDetails(record);
+    if (!loggedNailieFields) { loggedNailieFields = true; log("Nailie booking fields", JSON.stringify({ booking: Object.keys(record), order: Object.keys(record.orders?.[0] || {}), priceFound: Boolean(details.price) })); }
     const customer = String(record.customer?.name || record.customer?.displayName || record.customer?.username || "Nailie customer").trim();
     await ingestExternalBooking({
       provider: "nailie",
       externalBookingId: String(record.id),
       account: externalName,
       action: "upsert",
-      booking: { date: start.date, start: start.time, end: end.time, externalStaff: externalName, externalStaffId: externalId, customer, service: services.join(", ") || "Nailie booking", durationMinutes: Number(record.totalDuration) || Math.max(0, (new Date(record.endTime) - new Date(record.startTime)) / 60_000), status: "CONFIRMED" },
+      booking: { date: start.date, start: start.time, end: end.time, externalStaff: externalName, externalStaffId: externalId, customer, service: services.join(", ") || "Nailie booking", durationMinutes: Number(record.totalDuration) || Math.max(0, (new Date(record.endTime) - new Date(record.startTime)) / 60_000), status: "CONFIRMED", ...detailFields(details) },
     });
     activeIds.push(String(record.id));
     imported += 1;

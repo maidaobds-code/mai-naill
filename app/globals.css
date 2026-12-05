@@ -1077,11 +1077,12 @@ section.nailPosPanel .nailPaymentRow {
   color: #000;
   line-height: 1.32;
 }
-.receiptSheet .size-s { font-size: 2.5mm; }
-.receiptSheet .size-m { font-size: 2.9mm; }
-.receiptSheet .size-l { font-size: 3.6mm; }
-.receiptSheet .size-xl { font-size: 4.75mm; letter-spacing: .08em; }
-.receiptSheet .bold { font-weight: 700; }
+.receiptSheet { font-weight: 700; }
+.receiptSheet .size-s { font-size: 2.75mm; }
+.receiptSheet .size-m { font-size: 3.1mm; }
+.receiptSheet .size-l { font-size: 3.9mm; }
+.receiptSheet .size-xl { font-size: 5mm; letter-spacing: .08em; }
+.receiptSheet .bold { font-weight: 900; }
 .receiptSheetLogo { display: block; max-width: 25mm; max-height: 19mm; object-fit: contain; margin: 0 auto 1.3mm; }
 .receiptSheetText { text-align: center; margin: 0 0 .25mm; overflow-wrap: anywhere; }
 .receiptSheetText.left { text-align: left; }

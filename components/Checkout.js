@@ -7,19 +7,19 @@ import { useStaffStore } from "../lib/staffStore";
 import { tx } from "../lib/i18nClean";
 import { defaultSettings, getAppSettings } from "./Settings";
 import PrinterManager from "./PrinterManager";
-import { getPrinterSettings, printStarReceipt, receiptLogoUrl, receiptStore } from "../lib/starPrinter";
+import { getPrinterSettings, printStarReceipt, receiptLogoUrl, receiptSale, receiptStore } from "../lib/starPrinter";
 import ReceiptPaper from "./ReceiptPaper";
 
 const CHECKOUT_KEY = "nail-japan-pos-sales";
 const DRAFT_KEY = "nail-japan-pos-draft";
 
 const extraServices = [
-  { id: "stone", name: "Gắn thêm đá", categoryName: "Extra", price: 550, duration: 0 },
+  { id: "stone", name: "Gắn thêm đá", nameJa: "ストーン追加", categoryName: "Extra", price: 550, duration: 0 },
   { id: "color", name: "Thêm màu", categoryName: "Extra", price: 880, duration: 0 },
   { id: "charm", name: "Thêm charm", categoryName: "Extra", price: 1100, duration: 0 },
   { id: "art", name: "Nail art", categoryName: "Extra", price: 1650, duration: 0 },
-  { id: "remove", name: "Tháo gel", categoryName: "Extra", price: 2200, duration: 0 },
-  { id: "repair", name: "Sửa móng", categoryName: "Extra", price: 770, duration: 0 },
+  { id: "remove", name: "Tháo gel", nameJa: "ジェルオフ", categoryName: "Extra", price: 2200, duration: 0 },
+  { id: "repair", name: "Sửa móng", nameJa: "リペア", categoryName: "Extra", price: 770, duration: 0 },
 ];
 
 function yen(value) {
@@ -48,11 +48,11 @@ function readJson(key, fallback) {
 }
 
 function lineFromService(service, booking, staffName) {
-  return { id: newId("svc"), sourceId: service.id || "", type: "service", name: service.name, category: service.categoryName || "Service", quantity: 1, unitPrice: Number(service.price || booking?.price || 0), staff: booking?.staff || service.staff?.[0] || staffName || "", taxRate: null, discountType: "amount", discountValue: 0, note: "", snapshot: { name: service.name, price: Number(service.price || booking?.price || 0), source: booking?.source || "direct" } };
+  return { id: newId("svc"), sourceId: service.id || "", type: "service", name: service.name, nameJa: service.nameJa || "", category: service.categoryName || "Service", quantity: 1, unitPrice: Number(service.price || booking?.price || 0), staff: booking?.staff || service.staff?.[0] || staffName || "", taxRate: null, discountType: "amount", discountValue: 0, note: "", snapshot: { name: service.name, price: Number(service.price || booking?.price || 0), source: booking?.source || "direct" } };
 }
 
 function lineFromProduct(product) {
-  return { id: newId("prd"), sourceId: product.id, type: "product", name: product.name, category: product.categoryName || "Product", sku: product.sku || "", quantity: 1, unitPrice: Number(product.salePrice || product.basePrice || 0), stock: Number(product.stock || 0), taxRate: null, discountType: "amount", discountValue: 0, note: "", snapshot: { name: product.name, sku: product.sku || "", price: Number(product.salePrice || product.basePrice || 0), stock: Number(product.stock || 0) } };
+  return { id: newId("prd"), sourceId: product.id, type: "product", name: product.name, nameJa: product.nameJa || "", category: product.categoryName || "Product", sku: product.sku || "", quantity: 1, unitPrice: Number(product.salePrice || product.basePrice || 0), stock: Number(product.stock || 0), taxRate: null, discountType: "amount", discountValue: 0, note: "", snapshot: { name: product.name, sku: product.sku || "", price: Number(product.salePrice || product.basePrice || 0), stock: Number(product.stock || 0) } };
 }
 
 function lineTotal(line) {
@@ -154,12 +154,28 @@ export default function Checkout({ label = "POS / Checkout", appointmentId = "",
   const confirmedPayments = order.payments.filter((payment) => payment.confirmed !== false && Number(payment.amount || 0) > 0);
   const paymentMethodText = confirmedPayments.map((payment) => paymentLabel(payment.method, paymentMethods)).join(" + ");
   // What gets printed: the current order with its live totals.
-  const printSale = { ...order, subtotal, orderDiscount, tax, total, paid, remaining, change, cashReceived, paymentMethodText, taxSnapshot: { mode: taxMode, rate: taxRate, amount: tax } };
+  const printSale = receiptSale({ ...order, subtotal, orderDiscount, tax, total, paid, remaining, change, cashReceived, paymentMethodText, taxSnapshot: { mode: taxMode, rate: taxRate, amount: tax } });
   const printShop = receiptStore(settings);
   const existingPaidAppointment = order.appointmentId && getStoredPosSales().find((sale) => sale.appointmentId === order.appointmentId && sale.paymentStatus === "Paid");
 
   function updateOrder(patch) {
     setOrder((current) => ({ ...current, ...patch }));
+  }
+
+  // POS lines for a booking: every menu the bot read from HOT / Nailie
+  // (booking.items: [{ name, price }]) with its booked price, else the single
+  // booking service. Menus are matched to the catalog by any of their names.
+  function linesFromBooking(booking) {
+    const compact = (value) => String(value || "").replace(/[\s　【】\[\]（）()・]/g, "").toLowerCase();
+    const findService = (name) => catalogServices.find((service) => [service.name, service.nameJa, service.nameVi, service.nameEn].some((value) => value && compact(value) === compact(name)));
+    const placeholder = (name) => /^(SALON BOARD|Nailie) booking$/i.test(String(name || "").trim());
+    const items = Array.isArray(booking.items) && booking.items.length ? booking.items : booking.service ? [{ name: booking.service, price: booking.price }] : [];
+    return items.filter((item) => (item.name && !placeholder(item.name)) || Number(item.price) > 0).map((item) => {
+      const service = placeholder(item.name) ? null : findService(item.name);
+      const named = service || { id: "booking-service", name: placeholder(item.name) ? "施術" : item.name, nameJa: placeholder(item.name) ? "施術" : item.name, price: 0 };
+      const price = Number(item.price) > 0 ? Number(item.price) : Number(service?.price || 0) || (items.length === 1 ? Number(booking.price || 0) : 0);
+      return { ...lineFromService(named, booking, booking.staff), unitPrice: price };
+    });
   }
 
   function chooseAppointment(id) {
@@ -171,7 +187,6 @@ export default function Checkout({ label = "POS / Checkout", appointmentId = "",
       return;
     }
     if (!booking) return;
-    const matchedService = catalogServices.find((service) => service.name === booking.service) || { id: "booking-service", name: booking.service, price: booking.price, staff: [booking.staff] };
     setOrder((current) => ({
       ...current,
       id: current.id || newId("order"),
@@ -182,7 +197,7 @@ export default function Checkout({ label = "POS / Checkout", appointmentId = "",
       employee: booking.staff || "",
       bookingSource: booking.origin || booking.source || "Other",
       paymentStatus: "Unpaid",
-      lines: [lineFromService(matchedService, booking, booking.staff)],
+      lines: linesFromBooking(booking),
     }));
     setError("");
   }
@@ -199,6 +214,7 @@ export default function Checkout({ label = "POS / Checkout", appointmentId = "",
       sourceId: "",
       type,
       name: type === "product" ? "Khoản sản phẩm khác / その他" : "Khoản dịch vụ khác / その他",
+      nameJa: type === "product" ? "その他商品" : "その他サービス",
       category: "その他",
       sku: "",
       quantity: 1,

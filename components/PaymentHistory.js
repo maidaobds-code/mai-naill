@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { tx } from "../lib/i18nClean";
 import { getSharedPosSales, getStoredPosSales, saveSharedPosSales } from "./Checkout";
 import PrinterManager from "./PrinterManager";
-import { getPrinterSettings, printStarReceipt, receiptLogoUrl, receiptStore } from "../lib/starPrinter";
+import { getPrinterSettings, printStarReceipt, receiptLogoUrl, receiptSale, receiptStore } from "../lib/starPrinter";
 import ReceiptPaper from "./ReceiptPaper";
 import { staff } from "../lib/salonData";
 import { startVisiblePolling } from "../lib/polling";
@@ -318,8 +318,8 @@ export default function PaymentHistory({ language = "vi" }) {
                 </p>
               ))}
             </div>
-            <ReceiptPaper sale={selected} store={receiptStore(selected.storeSnapshot)} documentType="receipt" logoUrl={receiptLogoUrl(receiptStore(selected.storeSnapshot))} active={printMode === "receipt"} />
-            <ReceiptPaper sale={selected} store={receiptStore(selected.storeSnapshot)} documentType="ryoshusho" logoUrl={receiptLogoUrl(receiptStore(selected.storeSnapshot))} active={printMode === "ryoshusho"} />
+            <ReceiptPaper sale={receiptSale(selected)} store={receiptStore(selected.storeSnapshot)} documentType="receipt" logoUrl={receiptLogoUrl(receiptStore(selected.storeSnapshot))} active={printMode === "receipt"} />
+            <ReceiptPaper sale={receiptSale(selected)} store={receiptStore(selected.storeSnapshot)} documentType="ryoshusho" logoUrl={receiptLogoUrl(receiptStore(selected.storeSnapshot))} active={printMode === "ryoshusho"} />
           </aside>
         )}
       </div>

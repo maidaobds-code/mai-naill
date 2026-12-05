@@ -202,6 +202,7 @@ export default function CalendarResourceTimeline({ label = "Calendar", language 
   const pressRef = useRef(null);
   const paintRef = useRef(null);
   const touchTapRef = useRef({ key: "", at: 0 });
+  const bookingTapRef = useRef({ id: null, at: 0 });
   const activeTouchPointers = useRef(new Set());
   const touchGestureRef = useRef(null);
   const timelineShellRef = useRef(null);
@@ -429,7 +430,14 @@ export default function CalendarResourceTimeline({ label = "Calendar", language 
   async function finishBookingMove(event) {
     const move=moveRef.current;clearTimeout(pressRef.current);moveRef.current=null;setMovingId(null);setDragPreview(null);
     if(!move||move.pointerId!==event.pointerId||event.pointerType === "touch" && suppressTouchActionRef.current)return;
-    if(!move.active)return;
+    if(!move.active){
+      // Two quick taps/clicks on the same booking open its details at once
+      // (touch screens never send dblclick; a long press is for moving).
+      const now=Date.now();const last=bookingTapRef.current;
+      if(last.id===move.booking.id&&now-last.at<450){bookingTapRef.current={id:null,at:0};setSelected(move.booking);setModalOpen(true);}
+      else bookingTapRef.current={id:move.booking.id,at:now};
+      return;
+    }
     if(!move.target){setMoveStatus("Chưa chọn được ô đích; lịch giữ nguyên.");return;}
     const member=staff.find(item=>String(item.id)===String(move.target.staffId));
     if(!member){setMoveStatus("Chọn một nhân viên đã được cấu hình.");return;}

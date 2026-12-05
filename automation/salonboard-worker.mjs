@@ -14,6 +14,7 @@ import { createHash } from "node:crypto";
 import { chromium } from "playwright";
 import { compactSalonboardName as compactName, salonboardStaffHeaderName as staffHeaderName } from "../lib/salonboardNames.mjs";
 import { awaitTaskCompletion } from "./task-guard.mjs";
+import { detailFields, parseHotReservationText } from "./booking-details.mjs";
 import { createTieredScanPlanner, currentLoginCredentials, waitBeforeOperation as waitWithOperationDelay } from "./worker-utils.mjs";
 import { cdpAlive, clearProfileCaches, createFailureBackoff, killProfileChrome, lightweightChromeFlags, nightlyRecycleDue, recycleAndExit, rotateLog, startStallWatchdog } from "./chrome-health.mjs";
 
@@ -212,6 +213,95 @@ async function ingestExternalBooking(event) {
   return result;
 }
 
+// Menu and price are not on the schedule grid. For bookings whose details
+// are not known yet, the bot opens the reservation popup (the same click it
+// uses before editing), reads the text and closes it. Results are cached per
+// booking on disk, so each reservation is opened once; at most
+// HOT_DETAILS_PER_SCAN per scan to keep SALON BOARD traffic low.
+const detailsFile = path.join(path.dirname(observationFile), "salonboard-booking-details.json");
+const HOT_DETAILS_PER_SCAN = Number(process.env.SALONBOARD_DETAILS_PER_SCAN || 8);
+const DETAIL_RETRY_MS = 6 * 60 * 60_000;
+let hotDetailsCache = null;
+
+async function readDetailsCache() {
+  if (hotDetailsCache) return hotDetailsCache;
+  try { hotDetailsCache = JSON.parse(await fs.readFile(detailsFile, "utf8")) || {}; } catch { hotDetailsCache = {}; }
+  return hotDetailsCache;
+}
+
+async function closeReservationPopup(page) {
+  const button = page.locator(".btn_schedule_change").first();
+  await page.keyboard.press("Escape").catch(() => {});
+  if (!await button.isVisible().catch(() => false)) return true;
+  const close = page.locator('.btn_close:visible, .jscModalClose:visible, .modalClose:visible, .close:visible, [class*="Close"]:visible').first();
+  if (await close.count().catch(() => 0)) await close.click({ timeout: 3_000 }).catch(() => {});
+  return !await button.isVisible().catch(() => false);
+}
+
+async function readHotReservationDetails(page, record) {
+  const item = page.locator("li.jscScheduleMainTableLine").nth(record.rowIndex).locator(".scheduleReservation").nth(record.itemIndex);
+  const inline = await item.evaluate((element) => [element.innerText, element.getAttribute("title") || "", ...[...element.querySelectorAll("[title], [data-tooltip], [data-original-title]")].map((node) => node.getAttribute("title") || node.getAttribute("data-tooltip") || node.getAttribute("data-original-title") || "")].join("\n"));
+  let details = parseHotReservationText(inline);
+  if (details.items.length && details.price) return { details, popupOpen: false };
+  await hotAction(() => item.click({ timeout: 10_000 }));
+  const button = page.locator(".btn_schedule_change").first();
+  await button.waitFor({ state: "visible", timeout: 10_000 });
+  const popup = await button.evaluate((element) => {
+    let node = element;
+    for (let depth = 0; depth < 10 && node.parentElement; depth += 1) {
+      node = node.parentElement;
+      if (node.getAttribute("role") === "dialog" || /modal|popup|dialog|balloon|detail|reserveInfo/i.test(String(node.className || ""))) break;
+    }
+    return { text: node.innerText || "", html: node.outerHTML || "" };
+  });
+  const fromPopup = parseHotReservationText(popup.text);
+  details = { items: fromPopup.items.length ? fromPopup.items : details.items, price: fromPopup.price ?? details.price };
+  // Nothing recognised: keep one sample of the popup locally (bot PC only)
+  // so the labels can be added to booking-details.mjs.
+  if (!details.items.length && !details.price) await fs.writeFile(path.join(path.dirname(observationFile), "salonboard-reservation-sample.html"), popup.html.slice(0, 300_000), "utf8").catch(() => {});
+  return { details, popupOpen: true };
+}
+
+async function loadHotBookingDetails(page, date, records) {
+  const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Tokyo" }).format(new Date());
+  if (date < today) return false;
+  const cache = await readDetailsCache();
+  const missing = records.filter((record) => {
+    const entry = cache[record.externalBookingId];
+    return record.start && (!entry || (!entry.items?.length && !entry.price && Date.now() - Number(entry.checkedAt || 0) > DETAIL_RETRY_MS));
+  }).slice(0, HOT_DETAILS_PER_SCAN);
+  if (!missing.length) return false;
+  let changed = false;
+  let opened = false;
+  for (const record of missing) {
+    try {
+      const { details, popupOpen } = await readHotReservationDetails(page, record);
+      opened ||= popupOpen;
+      cache[record.externalBookingId] = { ...details, date, checkedAt: Date.now() };
+      if (details.items.length || details.price) changed = true;
+      if (popupOpen && !await closeReservationPopup(page)) {
+        await hotAction(() => page.goto(`${scheduleUrl}?date=${date.replaceAll("-", "")}`, { waitUntil: "domcontentloaded", timeout: 45_000 }));
+        await page.waitForSelector('[id^="STAFF_"]', { timeout: 20_000 });
+      }
+    } catch (error) {
+      cache[record.externalBookingId] = { items: [], price: null, date, checkedAt: Date.now() };
+      log("SALON BOARD booking details unavailable", JSON.stringify({ date, start: record.start, error: String(error?.message || error).slice(0, 160) }));
+      await page.keyboard.press("Escape").catch(() => {});
+    }
+  }
+  // Forget details of bookings more than a week old.
+  for (const [id, entry] of Object.entries(cache)) if (String(entry?.date || "") < new Date(Date.now() - 7 * 86_400_000).toISOString().slice(0, 10)) delete cache[id];
+  await fs.mkdir(path.dirname(detailsFile), { recursive: true });
+  await fs.writeFile(detailsFile, JSON.stringify(cache, null, 2), "utf8");
+  // Leave the schedule exactly as it was for the rest of the scan.
+  if (opened) {
+    await hotAction(() => page.goto(`${scheduleUrl}?date=${date.replaceAll("-", "")}`, { waitUntil: "domcontentloaded", timeout: 45_000 }));
+    await page.waitForSelector('[id^="STAFF_"]', { timeout: 20_000 });
+  }
+  log("SALON BOARD booking details read", JSON.stringify({ date, checked: missing.length, found: missing.filter((record) => cache[record.externalBookingId]?.items?.length).length }));
+  return changed;
+}
+
 async function scanExternalBookings(page, date) {
   const compactDate = date.replaceAll("-", "");
   await hotAction(() => page.goto(`${scheduleUrl}?date=${compactDate}`, { waitUntil: "domcontentloaded", timeout: 45_000 }));
@@ -219,15 +309,17 @@ async function scanExternalBookings(page, date) {
   const records = await page.evaluate(() => {
     const heads = [...document.querySelectorAll('[id^="STAFF_"]')];
     const rows = [...document.querySelectorAll("li.jscScheduleMainTableLine")];
-    return heads.flatMap((head, index) => [...(rows[index]?.querySelectorAll(".scheduleReservation") || [])].map((item) => {
+    return heads.flatMap((head, index) => [...(rows[index]?.querySelectorAll(".scheduleReservation") || [])].map((item, itemIndex) => {
       let range = [];
       try { range = JSON.parse(item.querySelector(".jscScheduleTimeZoneSetting")?.textContent || "[]"); } catch {}
       const externalStaff = String(head.textContent || "").split(/\r?\n/).map((line) => line.trim()).find(Boolean) || "";
-      return { externalStaff, start: range[0] || "", end: range[1] || "", customer: (item.querySelector(".scheduleReserveName")?.textContent || "").replace(/\s*様\s*$/, "").trim() };
+      return { externalStaff, start: range[0] || "", end: range[1] || "", customer: (item.querySelector(".scheduleReserveName")?.textContent || "").replace(/\s*様\s*$/, "").trim(), rowIndex: index, itemIndex };
     }));
   });
-  const fingerprint = JSON.stringify(records.slice().sort((a, b) => `${a.externalStaff}|${a.start}|${a.end}|${a.customer}`.localeCompare(`${b.externalStaff}|${b.start}|${b.end}|${b.customer}`)));
-  if (observedFingerprints.get(`bookings:${date}`) === fingerprint) {
+  for (const record of records) record.externalBookingId = createHash("sha256").update([date, record.externalStaff, record.start, record.end, record.customer].join("|")).digest("hex").slice(0, 32);
+  const detailsChanged = await loadHotBookingDetails(page, date, records);
+  const fingerprint = JSON.stringify(records.map(({ rowIndex, itemIndex, externalBookingId, ...record }) => record).sort((a, b) => `${a.externalStaff}|${a.start}|${a.end}|${a.customer}`.localeCompare(`${b.externalStaff}|${b.start}|${b.end}|${b.customer}`)));
+  if (!detailsChanged && observedFingerprints.get(`bookings:${date}`) === fingerprint) {
     log("SALON BOARD schedule unchanged; skipping sync", date);
     return;
   }
@@ -237,13 +329,12 @@ async function scanExternalBookings(page, date) {
   let imported = 0;
   for (const record of records) {
     if (!record.externalStaff || !record.start || !record.end) continue;
-    const fingerprint = [date, record.externalStaff, record.start, record.end, record.customer].join("|");
-    const externalBookingId = createHash("sha256").update(fingerprint).digest("hex").slice(0, 32);
+    const { externalBookingId } = record;
     await ingestExternalBooking({
       provider: "hotpepper",
       externalBookingId,
       action: "upsert",
-      booking: { date, start: record.start, end: record.end, staff: internalStaffName(record.externalStaff), customer: record.customer || "SALON BOARD", service: "SALON BOARD booking", status: "CONFIRMED" },
+      booking: { date, start: record.start, end: record.end, staff: internalStaffName(record.externalStaff), customer: record.customer || "SALON BOARD", service: "SALON BOARD booking", status: "CONFIRMED", ...detailFields((hotDetailsCache || {})[externalBookingId]) },
     });
     activeIds.push(externalBookingId);
     imported += 1;
