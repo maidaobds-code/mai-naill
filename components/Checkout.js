@@ -157,6 +157,12 @@ export default function Checkout({ label = "POS / Checkout", appointmentId = "",
   // What gets printed: the current order with its live totals.
   const printSale = receiptSale({ ...order, subtotal, orderDiscount, tax, total, paid, remaining, change, cashReceived, paymentMethodText, taxSnapshot: { mode: taxMode, rate: taxRate, amount: tax } });
   const printShop = receiptStore(settings);
+  // Appointment picker: only today's bookings (local date, YYYY-MM-DD), sorted by start time.
+  // The currently selected appointment stays listed so the select never shows a blank value.
+  const todayKey = (() => { const now = new Date(); return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`; })();
+  const todayBookings = bookings
+    .filter((booking) => booking.date === todayKey || (order.appointmentId && String(booking.id) === String(order.appointmentId)))
+    .sort((a, b) => String(a.start || "").localeCompare(String(b.start || "")));
   const existingPaidAppointment = order.appointmentId && getStoredPosSales().find((sale) => sale.appointmentId === order.appointmentId && sale.paymentStatus === "Paid");
 
   function updateOrder(patch) {
@@ -372,7 +378,7 @@ export default function Checkout({ label = "POS / Checkout", appointmentId = "",
         </div>
         <select value={order.appointmentId} onChange={(event) => chooseAppointment(event.target.value)}>
 	          <option value="">{tr("chooseAppointment")}</option>
-          {bookings.map((booking) => <option key={booking.id} value={booking.id}>{booking.customer} - {booking.service}</option>)}
+          {todayBookings.map((booking) => <option key={booking.id} value={booking.id}>{booking.customer}</option>)}
         </select>
       </div>
 
