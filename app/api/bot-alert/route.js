@@ -7,9 +7,17 @@ export async function POST(request) {
   const bot = String(body.bot || "BOT"); const reason = String(body.reason || "Không rõ lỗi");
   const recipients = adminAlertEmails();
   if (!recipients.length) return Response.json({ ok: false, skipped: true, reason: "BOT_ALERT_EMAIL is not configured" }, { status: 503 });
-  const subject = `Mai Beauty Salon · Cảnh báo ${bot} không vào được trang`;
-  const text = `${bot} đã thử đăng nhập/truy cập quá 2 lần hoặc bị kẹt khi mở trang.\nLý do: ${reason}\nVui lòng mở Chrome profile của bot và đăng nhập lại.`;
-  const result = await sendEmail({ to: recipients, subject, text, html: `<div style="font-family:Arial"><h2>Cảnh báo bot không vào được trang</h2><p><b>Bot:</b> ${escapeHtml(bot)}</p><p><b>Lý do:</b> ${escapeHtml(reason)}</p><p>Vui lòng mở Chrome profile của bot và đăng nhập lại.</p></div>` });
+  // kind: "stopped" (bot was shut down / crashed), "restart_failed" (morning
+  // restart after the nightly rest failed), otherwise a login/page problem.
+  const kind = body.kind === "stopped" || body.kind === "restart_failed" ? body.kind : "login";
+  const copy = {
+    stopped: { title: "Cảnh báo bot đã bị tắt", subject: `Cảnh báo ${bot} đã bị tắt`, lead: `${bot} đã ngừng chạy.`, action: "Vui lòng kiểm tra máy chạy bot và mở lại Mainaill Bot Manager nếu bot chưa tự chạy lại." },
+    restart_failed: { title: "Bot không tự khởi động lại được", subject: `${bot} không tự khởi động lại được`, lead: "Bot đã nghỉ đêm nhưng không bật lại được buổi sáng.", action: "Vui lòng mở Mainaill Bot Manager trên máy Windows và bấm Khởi động, hoặc xem scheduler.log trong thư mục log." },
+    login: { title: "Cảnh báo bot không vào được trang", subject: `Cảnh báo ${bot} không vào được trang`, lead: `${bot} đã thử đăng nhập/truy cập quá 2 lần hoặc bị kẹt khi mở trang.`, action: "Vui lòng mở Chrome profile của bot và đăng nhập lại." },
+  }[kind];
+  const subject = `Mai Beauty Salon · ${copy.subject}`;
+  const text = `${copy.lead}\nLý do: ${reason}\n${copy.action}`;
+  const result = await sendEmail({ to: recipients, subject, text, html: `<div style="font-family:Arial"><h2>${copy.title}</h2><p><b>Bot:</b> ${escapeHtml(bot)}</p><p><b>Lý do:</b> ${escapeHtml(reason)}</p><p>${copy.action}</p></div>` });
   return Response.json({ ok: result.ok === true, result }, { status: result.ok ? 200 : 502 });
 }
 

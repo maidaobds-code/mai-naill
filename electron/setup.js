@@ -1,4 +1,4 @@
-const fields = ["mainaillUrl", "bookingSyncSecret", "pollMinSeconds", "pollMaxSeconds", "nailieDryRun", "salonboardDryRun", "autoStartBot", "salonboardUsername", "nailieUsername"];
+const fields = ["mainaillUrl", "bookingSyncSecret", "pollMinSeconds", "pollMaxSeconds", "nailieDryRun", "salonboardDryRun", "autoStartBot", "nightlyRest", "salonboardUsername", "nailieUsername"];
 
 function renderWorkers(state) {
   for (const name of ["salonboard", "nailie"]) {
@@ -8,6 +8,9 @@ function renderWorkers(state) {
     button.textContent = running ? "Dừng" : "Khởi động";
     button.dataset.running = String(running);
   }
+  const rest = state?.rest;
+  const restStatus = document.getElementById("restStatus");
+  if (restStatus && rest) restStatus.textContent = rest.resting ? `Bot đang nghỉ đêm, sẽ tự bật lại lúc ${rest.wakeAt}.` : rest.stopAt ? `Tối nay bot nghỉ lúc ${rest.stopAt}, bật lại lúc ${rest.wakeAt}.` : "";
 }
 
 async function load() {

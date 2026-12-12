@@ -46,6 +46,11 @@ let lastKeepAliveAt = 0;
 let nativeChangeConfirmationExpected = false;
 let nativeChangeConfirmationHandled = false;
 let hotErrorUntil = 0;
+let lastLoginReloadAt = 0;
+// Being stuck away from the schedule this long always emails the admin, even
+// when auto-login never got a chance to try (maintenance notice, blank tab).
+const stuckAlertMs = Math.max(5 * 60_000, Number(process.env.SALONBOARD_STUCK_ALERT_MS || 15 * 60_000));
+const loginReloadMs = 5 * 60_000;
 let manualVerificationRequired = fsSync.existsSync(manualVerificationFile);
 // Give manual login two minutes at startup, then report unattended login failures.
 let sessionEstablished = false;
@@ -91,6 +96,17 @@ function pastScheduleSlot(date, end) {
 async function isHumanVerificationPage(page) {
   const body = await page.locator("body").innerText().catch(() => "");
   return /画像認証|イラストを完成させて|バーをドラッグして/.test(body);
+}
+async function isMaintenancePage(page) {
+  // The normal login page lists news such as "システムメンテナンスのお知らせ";
+  // a page that still has the login form or the schedule is never maintenance.
+  if (await page.locator('[id^="STAFF_"]').count().catch(() => 0)) return false;
+  if (await hasLoginFields(page)) return false;
+  const body = (await page.locator("body").innerText().catch(() => "")).replace(/\s+/g, "");
+  return /メンテナンス(?:中|を実施|のため|作業時間)|サービスを(?:一時)?停止|ご利用いただけません/.test(body);
+}
+async function hasLoginFields(page) {
+  return Boolean(await page.locator('input[type="password"]').count().catch(() => 0));
 }
 async function requireManualVerification() {
   if (manualVerificationRequired) return;
@@ -838,16 +854,15 @@ async function run() {
         await sleep(pollMs);
         continue;
       } else if (isLoginPage(page)) {
-        const autoLoggedIn = await tryAutoLogin(page);
+        const maintenance = await isMaintenancePage(page);
+        const autoLoggedIn = !maintenance && await tryAutoLogin(page);
         if (!autoLoggedIn) {
-          log("LOGIN_REQUIRED: sign in to SALON BOARD in the visible browser");
-          loginRequiredSince ??= Date.now();
-          if (autoLoginAttempts >= 2) {
-            await alertAdmin("SALON BOARD đang ở trang đăng nhập; bot không thể đồng bộ, hãy đăng nhập lại");
-          }
-          await sleep(pollMs);
+          await waitOnStuckPage(page, maintenance);
           continue;
         }
+      } else if (await isMaintenancePage(page)) {
+        await waitOnStuckPage(page, true);
+        continue;
       }
       if (Date.now() - lastKeepAliveAt >= keepAliveMs && !isLoginPage(page)) {
         log("SALON BOARD keep-alive", `${Math.round(keepAliveMs / 60_000)}min interval`);
@@ -898,6 +913,30 @@ async function run() {
     }
     await sleep(backoff.delay(pollMs));
   }
+}
+
+// Login form, maintenance notice or blank tab: the bot cannot sync. Previously
+// only failed auto-login attempts raised the alert, so a page without a login
+// form (e.g. the SALON BOARD maintenance notice) never emailed the admin.
+async function waitOnStuckPage(page, maintenance) {
+  loginRequiredSince ??= Date.now();
+  const stuckMinutes = Math.round((Date.now() - loginRequiredSince) / 60_000);
+  log(maintenance ? "SALON BOARD maintenance notice; waiting" : "LOGIN_REQUIRED: sign in to SALON BOARD in the visible browser", `${stuckMinutes}min`);
+  if (autoLoginAttempts >= 2 || Date.now() - loginRequiredSince >= stuckAlertMs) {
+    await alertAdmin(maintenance
+      ? `SALON BOARD đang hiển thị thông báo bảo trì/tạm dừng (${stuckMinutes} phút); bot đang chờ và sẽ tự thử lại`
+      : autoLoginAttempts >= 2
+        ? "SALON BOARD đang ở trang đăng nhập; bot không thể đồng bộ, hãy đăng nhập lại"
+        : `SALON BOARD kẹt ở trang không có ô đăng nhập ${stuckMinutes} phút; hãy kiểm tra Chrome của bot`);
+  }
+  // No form to fill: reload the login page now and then so the bot recovers
+  // by itself once SALON BOARD is back, instead of waiting for a human.
+  if ((maintenance || !await hasLoginFields(page)) && Date.now() - lastLoginReloadAt >= loginReloadMs) {
+    lastLoginReloadAt = Date.now();
+    log("SALON BOARD reloading login page", maintenance ? "after maintenance notice" : "login form missing");
+    await hotAction(() => page.goto(loginUrl, { waitUntil: "domcontentloaded", timeout: 45_000 })).catch((error) => log("login navigation failed", error.message));
+  }
+  await sleep(pollMs);
 }
 
 function isLoginPage(page) {

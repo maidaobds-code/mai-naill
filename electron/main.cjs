@@ -2,6 +2,7 @@ const { app, BrowserWindow, ipcMain, shell, safeStorage } = require("electron");
 const fs = require("node:fs");
 const path = require("node:path");
 const { spawn, spawnSync } = require("node:child_process");
+const { planNight, inRestWindow, clockLabel } = require("./nightly-schedule.cjs");
 
 const DEFAULT_CONFIG = {
   mainaillUrl: "https://mainaill.com",
@@ -19,14 +20,20 @@ const DEFAULT_CONFIG = {
   autoStartBot: true,
   startWorkersOnLaunch: true,
   startWithWindows: true,
+  nightlyRest: true,
 };
 
 let mainWindow;
 const workers = new Map();
 const startingWorkers = new Set();
 const restartTimers = new Map();
+const workerStartedAt = new Map();
 const intentionallyStopped = new Set();
 let quitting = false;
+let quitAlertHandled = false;
+const lastStopAlertAt = new Map();
+const STOP_ALERT_INTERVAL_MS = 30 * 60_000;
+const ALIVE_MARKER_INTERVAL_MS = 5 * 60_000;
 const hasSingleInstanceLock = app.requestSingleInstanceLock();
 if (!hasSingleInstanceLock) app.quit();
 app.on("second-instance", () => {
@@ -163,6 +170,74 @@ function rotateFile(file, maxBytes = 2 * 1024 * 1024) {
   } catch {}
 }
 
+function workerLabel(name) {
+  return name === "salonboard" ? "SALON BOARD / HOT PEPPER" : name === "nailie" ? "Nailie" : String(name);
+}
+
+function launcherLog(name, value) {
+  try {
+    ensureDataFolders();
+    const file = path.join(dataRoot(), "logs", `${name}-launcher.log`);
+    rotateFile(file);
+    fs.appendFileSync(file, `${new Date().toISOString()} ${String(value || "").trim()}\n`, "utf8");
+  } catch {}
+}
+
+// Emails the admin (BOT_ALERT_EMAIL on Mainaill) that a bot stopped. A crash
+// loop restarts every 30 s, so one email per worker per 30 minutes unless forced.
+async function sendStopAlert(names, reason, { force = false } = {}) {
+  const now = Date.now();
+  const due = names.filter((name) => force || now - (lastStopAlertAt.get(name) || 0) >= STOP_ALERT_INTERVAL_MS);
+  if (!due.length) return false;
+  for (const name of due) lastStopAlertAt.set(name, now);
+  const logName = due[0];
+  const config = readConfig();
+  const base = safeMainaillUrl(config.mainaillUrl);
+  if (!base || !config.bookingSyncSecret) { launcherLog(logName, "stop alert skipped: Mainaill URL or sync secret missing"); return false; }
+  try {
+    const response = await fetch(`${base}/api/bot-alert`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${config.bookingSyncSecret}`, "content-type": "application/json" },
+      body: JSON.stringify({ kind: "stopped", bot: due.map(workerLabel).join(" + "), reason }),
+      signal: AbortSignal.timeout(15_000),
+    });
+    const result = await response.json().catch(() => ({}));
+    const ok = response.ok && result.ok === true;
+    launcherLog(logName, ok ? `stop alert accepted by email provider: ${reason}` : `stop alert failed: ${result.reason || result.message || `HTTP ${response.status}`}`);
+    return ok;
+  } catch (error) {
+    launcherLog(logName, `stop alert failed: ${error?.message || error}`);
+    return false;
+  }
+}
+
+// A marker file exists while bots run. If it is still there at the next launch,
+// the previous run ended without a clean shutdown (power loss, PC shutdown,
+// Task Manager), which could not email at the time; it is reported then.
+function aliveMarkerPath() {
+  return path.join(dataRoot(), "bot-running.json");
+}
+
+function writeAliveMarker() {
+  try {
+    if (!workers.size) return;
+    fs.writeFileSync(aliveMarkerPath(), JSON.stringify({ workers: [...workers.keys()], lastAliveAt: new Date().toISOString() }), "utf8");
+  } catch {}
+}
+
+function clearAliveMarker() {
+  try { fs.rmSync(aliveMarkerPath(), { force: true }); } catch {}
+}
+
+function reportUncleanShutdown() {
+  let marker;
+  try { marker = JSON.parse(fs.readFileSync(aliveMarkerPath(), "utf8")); } catch { return; }
+  clearAliveMarker();
+  const names = (Array.isArray(marker?.workers) ? marker.workers : []).filter((name) => WORKER_NAMES.has(name));
+  const lastAlive = marker?.lastAliveAt ? new Date(marker.lastAliveAt).toLocaleString("ja-JP", { timeZone: "Asia/Tokyo" }) : "không rõ";
+  sendStopAlert(names.length ? names : ["salonboard", "nailie"], `Bot đã bị tắt đột ngột (mất điện, tắt máy hoặc bị đóng trong Task Manager). Lần cuối còn chạy: khoảng ${lastAlive} (giờ Nhật). Bot Manager vừa được mở lại.`, { force: true }).catch(() => {});
+}
+
 function scriptPath(name) {
   return path.join(app.getAppPath(), "automation", `${assertWorkerName(name)}-worker.mjs`);
 }
@@ -201,8 +276,15 @@ function workerEnvironment(name, config) {
   };
 }
 
+function workerState() {
+  return {
+    ...Object.fromEntries(["nailie", "salonboard"].map((name) => [name, { running: Boolean(workers.get(name)), pid: workers.get(name)?.pid || null }])),
+    rest: { resting: restState.resting, stopAt: restPlan ? clockLabel(restPlan.stopAt) : "", wakeAt: restPlan ? clockLabel(restPlan.wakeAt) : "" },
+  };
+}
+
 function sendWorkerState() {
-  mainWindow?.webContents.send("workers:state", Object.fromEntries(["nailie", "salonboard"].map((name) => [name, { running: Boolean(workers.get(name)), pid: workers.get(name)?.pid || null }])));
+  mainWindow?.webContents.send("workers:state", workerState());
 }
 
 async function startWorker(name) {
@@ -211,13 +293,10 @@ async function startWorker(name) {
   startingWorkers.add(name);
   try {
   await fetchAutomationConfig();
+  // Stopped (e.g. nightly rest began) while the config was downloading.
+  if (intentionallyStopped.has(name) || quitting) return;
   const config = readConfig();
-  const launcherLog = path.join(dataRoot(), "logs", `${name}-launcher.log`);
-  const appendLauncherLog = (value) => {
-    ensureDataFolders();
-    rotateFile(launcherLog);
-    fs.appendFileSync(launcherLog,`${new Date().toISOString()} ${String(value || "").trim()}\n`, "utf8");
-  };
+  const appendLauncherLog = (value) => launcherLog(name, value);
   const scheduleRestart = () => {
     if (quitting || intentionallyStopped.has(name) || restartTimers.has(name)) return;
     appendLauncherLog("Worker will restart in 30 seconds after an unexpected exit");
@@ -228,6 +307,8 @@ async function startWorker(name) {
   };
   const child = spawn(process.execPath, [scriptPath(name)], { env: workerEnvironment(name, config), stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
   workers.set(name, child);
+  writeAliveMarker();
+  workerStartedAt.set(name, Date.now());
   child.stderr?.on("data", (value) => appendLauncherLog(value));
   child.once("exit", (code, signal) => {
     if (workers.get(name) === child) workers.delete(name);
@@ -236,7 +317,11 @@ async function startWorker(name) {
       appendLauncherLog("Worker recycled its Chrome; restarting with a fresh browser");
     } else if (code && code !== 0) {
       appendLauncherLog(`Worker exited with code ${code}${signal ? ` signal ${signal}` : ""}`);
-      mainWindow?.webContents.send("mapping:error", `${name === "salonboard" ? "SALON BOARD / HOT PEPPER" : "Nailie"} dừng với mã lỗi ${code}. Hãy mở thư mục log để xem ${name}-launcher.log.`);
+      mainWindow?.webContents.send("mapping:error", `${workerLabel(name)} dừng với mã lỗi ${code}. Hãy mở thư mục log để xem ${name}-launcher.log.`);
+      if (!quitting && !intentionallyStopped.has(name)) sendStopAlert([name], `Bot bị lỗi và tự tắt (mã lỗi ${code}${signal ? `, ${signal}` : ""}). Bot Manager sẽ tự chạy lại sau 30 giây; nếu lỗi lặp lại hãy xem ${name}-launcher.log.`).catch(() => {});
+    } else if (signal && !quitting && !intentionallyStopped.has(name)) {
+      appendLauncherLog(`Worker killed by signal ${signal}`);
+      sendStopAlert([name], `Bot bị tắt từ bên ngoài (${signal}). Bot Manager sẽ tự chạy lại sau 30 giây.`).catch(() => {});
     }
     scheduleRestart();
     sendWorkerState();
@@ -245,6 +330,7 @@ async function startWorker(name) {
     if (workers.get(name) === child) workers.delete(name);
     appendLauncherLog(error?.stack || error?.message || error);
     mainWindow?.webContents.send("mapping:error", `Không thể mở ${name}: ${error.message}`);
+    if (!quitting && !intentionallyStopped.has(name)) sendStopAlert([name], `Không mở được bot: ${error.message}`).catch(() => {});
     scheduleRestart();
     sendWorkerState();
   });
@@ -265,7 +351,105 @@ function stopWorker(name) {
   }
   // Stopping the bot also closes its Chrome so nothing keeps running hidden.
   killBotChrome(name);
+  if (workers.size) writeAliveMarker(); else clearAliveMarker();
   sendWorkerState();
+}
+
+// ---- Nightly rest -------------------------------------------------------
+// Bots stop between 23:00-24:00 and start again between 07:00-08:00. Only a
+// restart that still fails after several attempts sends a Gmail alert.
+let restPlan = null;
+const restState = { resting: false, resume: [], alertSentFor: "" };
+const WAKE_ATTEMPTS = 3;
+const WAKE_RETRY_MS = 3 * 60_000;
+const WAKE_CHECK_MS = 2 * 60_000;
+
+function schedulerLog(value) {
+  try {
+    ensureDataFolders();
+    const file = path.join(dataRoot(), "logs", "scheduler.log");
+    rotateFile(file);
+    fs.appendFileSync(file, `${new Date().toISOString()} ${String(value || "").trim()}\n`, "utf8");
+  } catch {}
+}
+
+async function sendBotAlert(reason) {
+  const config = readConfig();
+  const base = safeMainaillUrl(config.mainaillUrl);
+  if (!base || !config.bookingSyncSecret) { schedulerLog(`Alert not sent (missing Mainaill URL/secret): ${reason}`); return false; }
+  try {
+    const response = await fetch(`${base}/api/bot-alert`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${config.bookingSyncSecret}`, "content-type": "application/json" },
+      body: JSON.stringify({ bot: "Mainaill Bot Manager", kind: "restart_failed", reason }),
+      signal: AbortSignal.timeout(20_000),
+    });
+    schedulerLog(`Restart-failure alert sent: HTTP ${response.status}`);
+    return response.ok;
+  } catch (error) {
+    schedulerLog(`Restart-failure alert failed: ${error?.message || error}`);
+    return false;
+  }
+}
+
+function enterRest(names) {
+  restState.resting = true;
+  restState.resume = names;
+  for (const name of [...workers.keys()]) stopWorker(name);
+  for (const name of [...startingWorkers]) intentionallyStopped.add(name);
+  schedulerLog(`Nightly rest started; will restart ${names.join(", ") || "nothing"} at ${clockLabel(restPlan.wakeAt)}`);
+  sendWorkerState();
+}
+
+async function wakeFromRest() {
+  const names = restState.resume;
+  const nightKey = restPlan?.key || "";
+  restState.resting = false;
+  restState.resume = [];
+  sendWorkerState();
+  if (!names.length) { schedulerLog("Nightly rest ended; no bot to restart"); return; }
+  let failures = [];
+  for (let attempt = 1; attempt <= WAKE_ATTEMPTS; attempt += 1) {
+    if (quitting || restState.resting) return;
+    failures = [];
+    for (const name of names) {
+      if (workers.has(name)) continue;
+      try { await startWorker(name); }
+      catch (error) { failures.push(`${name}: ${error?.message || error}`); }
+    }
+    // Give the workers time to open Chrome; a worker that crashes is gone by then.
+    await new Promise((resolve) => setTimeout(resolve, WAKE_CHECK_MS));
+    if (quitting || restState.resting) return;
+    // A worker that keeps crashing is restarted every 30 s; count it as down.
+    const down = names.filter((name) => !workers.has(name) || Date.now() - (workerStartedAt.get(name) || 0) < 60_000);
+    if (!down.length) { schedulerLog(`Morning restart OK on attempt ${attempt}: ${names.join(", ")}`); return; }
+    if (!failures.length) failures = down.map((name) => `${name}: worker không chạy sau khi khởi động`);
+    schedulerLog(`Morning restart attempt ${attempt}/${WAKE_ATTEMPTS} failed: ${failures.join(" | ")}`);
+    if (attempt < WAKE_ATTEMPTS) await new Promise((resolve) => setTimeout(resolve, WAKE_RETRY_MS));
+  }
+  mainWindow?.webContents.send("mapping:error", `Không thể tự khởi động lại bot sau giờ nghỉ đêm: ${failures.join(" | ")}`);
+  if (restState.alertSentFor !== nightKey) {
+    restState.alertSentFor = nightKey;
+    await sendBotAlert(`Bot không tự khởi động lại được sau giờ nghỉ đêm (đã thử ${WAKE_ATTEMPTS} lần). ${failures.join(" | ")}`);
+  }
+}
+
+function checkRestSchedule() {
+  if (quitting) return;
+  const now = new Date();
+  restPlan = planNight(now, restPlan);
+  const config = readConfig();
+  if (config.nightlyRest === false) {
+    if (restState.resting) wakeFromRest().catch((error) => schedulerLog(error?.stack || error));
+    return;
+  }
+  const shouldRest = inRestWindow(restPlan, now);
+  if (shouldRest && !restState.resting) {
+    const running = [...new Set([...workers.keys(), ...startingWorkers])];
+    enterRest(config.autoStartBot ? ["salonboard", "nailie"] : running);
+  } else if (!shouldRest && restState.resting) {
+    wakeFromRest().catch((error) => schedulerLog(error?.stack || error));
+  }
 }
 
 function createWindow() {
@@ -292,9 +476,14 @@ ipcMain.handle("config:get", () => publicConfig(readConfig()));
 ipcMain.handle("app:version", () => app.getVersion());
 ipcMain.handle("config:save", (_event, value) => publicConfig(saveConfig(value)));
 ipcMain.handle("mapping:refresh", async () => { const result = await fetchAutomationConfig(); return { ...result, config: publicConfig(result.config) }; });
-ipcMain.handle("workers:get", () => Object.fromEntries(["nailie", "salonboard"].map((name) => [name, { running: Boolean(workers.get(name)), pid: workers.get(name)?.pid || null }])));
+ipcMain.handle("workers:get", () => workerState());
 ipcMain.handle("workers:start", async (_event, name) => { await startWorker(assertWorkerName(name)); return true; });
-ipcMain.handle("workers:stop", (_event, name) => { stopWorker(assertWorkerName(name)); return true; });
+ipcMain.handle("workers:stop", (_event, name) => {
+  const wasRunning = workers.has(assertWorkerName(name));
+  stopWorker(name);
+  if (wasRunning) sendStopAlert([name], "Bot đã được dừng thủ công trong Bot Manager; bot ngừng đồng bộ cho đến khi bấm Chạy lại.", { force: true }).catch(() => {});
+  return true;
+});
 ipcMain.handle("mainaill:open", () => {
   const url = safeMainaillUrl(readConfig().mainaillUrl);
   if (!url) throw new Error("Địa chỉ Mainaill phải dùng https://");
@@ -308,13 +497,42 @@ app.whenReady().then(() => {
   createWindow();
   const config = readConfig();
   applyStartupSettings(config);
-  if (config.autoStartBot) {
+  reportUncleanShutdown();
+  setInterval(writeAliveMarker, ALIVE_MARKER_INTERVAL_MS).unref?.();
+  restPlan = planNight(new Date());
+  const launchedDuringRest = config.nightlyRest !== false && inRestWindow(restPlan, new Date());
+  if (launchedDuringRest) {
+    // Windows started the app at night: wait for the morning restart.
+    restState.resting = true;
+    restState.resume = config.autoStartBot ? ["salonboard", "nailie"] : [];
+    schedulerLog(`App launched during nightly rest; bots start at ${clockLabel(restPlan.wakeAt)}`);
+  }
+  setInterval(checkRestSchedule, 30_000);
+  // During the nightly rest the morning restart starts the bots instead.
+  if (config.autoStartBot) if (!launchedDuringRest) {
     startWorker("salonboard").catch((error) => mainWindow?.webContents.send("mapping:error", error.message));
     startWorker("nailie").catch((error) => mainWindow?.webContents.send("mapping:error", error.message));
   }
   app.on("activate", () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });
 
-app.on("before-quit", () => { quitting = true; for (const name of [...workers.keys()]) stopWorker(name); });
+app.on("before-quit", (event) => {
+  quitting = true;
+  const running = [...workers.keys()];
+  if (!quitAlertHandled && running.length) {
+    // Hold the quit (at most 10 s) so the "bot stopped" email can go out first.
+    quitAlertHandled = true;
+    event.preventDefault();
+    const alert = sendStopAlert(running, "Bot Manager đã bị đóng; bot ngừng đồng bộ cho đến khi mở lại.", { force: true }).catch(() => false);
+    Promise.race([alert, new Promise((resolve) => setTimeout(resolve, 10_000))]).finally(() => {
+      for (const name of [...workers.keys()]) stopWorker(name);
+      clearAliveMarker();
+      app.quit();
+    });
+    return;
+  }
+  for (const name of [...workers.keys()]) stopWorker(name);
+  clearAliveMarker();
+});
 app.on("window-all-closed", () => { if (process.platform !== "darwin") app.quit(); });
 

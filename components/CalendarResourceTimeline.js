@@ -31,6 +31,29 @@ const copy = {
   en: { desc: "Time runs horizontally. Staff are vertical rows. Booking blocks stretch by appointment duration.", previous: "Previous", today: "Today", next: "Next", day: "Day", week: "Week", month: "Month", checkout: "Checkout", newBooking: "+ New booking", selectedDay: "Selected day", dayBookings: "Day bookings", weekTotal: "Week total", monthTotal: "Month total", dayView: "Day view", staff: "Staff", appointment: "bookings", noBooking: "No bookings", more: "+{count} more", newLabel: "NEW BOOKING", editLabel: "EDIT BOOKING", date: "Date", customer: "Customer", phone: "Phone", platform: "Platform", start: "Start", end: "End", deleteBooking: "Delete booking", save: "Save and sync", conflict: "This time overlaps another appointment for the selected staff member. Please choose another time." },
 };
 
+// Customer contact and what they booked, shown at the top of the booking popup.
+function BookingSummary({ booking, dateText }) {
+  const items = Array.isArray(booking.items) ? booking.items.filter((item) => item?.name) : [];
+  const service = items.length ? "" : String(booking.service || "").trim();
+  const note = String(booking.note || booking.notes || booking.memo || booking.request || "").trim();
+  const price = Number(booking.price || 0);
+  const yenText = (value) => `¥${Math.round(Number(value) || 0).toLocaleString("ja-JP")}`;
+  return (
+    <div className="selectedRange">
+      <strong>{booking.start} - {booking.end}</strong>
+      <span>{dateText} · {platformFor(booking.source).name}</span>
+      {booking.email && <small className="bookingSummaryEmail">✉ <a href={`mailto:${booking.email}`}>{booking.email}</a></small>}
+      {(items.length > 0 || service) && (
+        <div className="bookingSummaryMenu">
+          {items.length ? items.map((item, index) => <p key={`${item.name}-${index}`}><span>{item.name}</span>{item.price ? <b>{yenText(item.price)}</b> : null}</p>) : <p><span>{service}</span></p>}
+        </div>
+      )}
+      {price > 0 && <small className="bookingSummaryTotal">Tổng: <b>{yenText(price)}</b></small>}
+      {note && <small className="bookingSummaryNote">Ghi chú: {note}</small>}
+    </div>
+  );
+}
+
 function platformFor(id) {
   return platforms.find((platform) => platform.id === id) || platforms[0];
 }
@@ -780,7 +803,7 @@ export default function CalendarResourceTimeline({ label = "Calendar", language 
         <div className="bookingModalBackdrop" onMouseDown={() => setModalOpen(false)}>
           <div className="card bookingModal" onMouseDown={(event) => event.stopPropagation()}>
             <div className="modalHead"><div><p className="eyebrow">{selected.draft ? c.newLabel : c.editLabel}</p><h2>{selected.customer || c.customer}</h2></div><button className="ghost iconClose" onClick={() => setModalOpen(false)}>{tc("close")}</button></div>
-            <div className="selectedRange"><strong>{selected.start} - {selected.end}</strong><span>{dateLabel(selectedDate)} · {selected.staff}</span>{selected.staffRole && <small>{selected.staffRole}{selected.staffEmail ? ` · ${selected.staffEmail}` : ""}</small>}</div>
+            <BookingSummary booking={selected} dateText={dateLabel(selectedDate)} />
             <div className="formGrid modalForm">
               <label>{c.date}<input type="date" value={selectedDate} onChange={(event) => { const date = event.target.value; if (!date) return; setSelectedDate(date); setSelected({ ...selected, date }); }} /></label>
               <label>{c.customer}<input value={selected.customer} onChange={(event) => setSelected({ ...selected, customer: event.target.value })} placeholder={c.customer} /></label>

@@ -33,28 +33,61 @@ const maxAutoLoginAttempts = Math.max(1, Number(process.env.NAILIE_MAX_AUTO_LOGI
 const taskTimeoutMs = Math.max(30_000, Number(process.env.NAILIE_TASK_TIMEOUT_MS || 90_000));
 const observedFingerprints = new Map();
 let loginAlertSent = false;
+let lastAlertAttemptAt = 0;
 let autoLoginAttempts = 0;
+let loginRequiredSince = 0;
+// Alert even when auto-login keeps being skipped (no credentials, unknown form).
+const loginAlertAfterMs = Math.max(60_000, Number(process.env.NAILIE_LOGIN_ALERT_AFTER_MS || 5 * 60_000));
+
+// Nailie moved its salon login to Auth0 (nailie-salonboard.jp.auth0.com) in
+// December 2026. Only these hosts may ever receive the Nailie password.
+const extraLoginHosts = String(process.env.NAILIE_LOGIN_HOSTS || "").split(",").map((item) => item.trim().toLowerCase()).filter(Boolean);
+function isNailieLoginHost(host) {
+  host = String(host || "").toLowerCase();
+  return host === "nailie.jp" || host.endsWith(".nailie.jp") || host === "nailie-salonboard.jp.auth0.com" || extraLoginHosts.includes(host);
+}
 
 async function alertAdmin(reason) {
-  if (loginAlertSent) return;
-  loginAlertSent = true;
-  await fetch(`${mainaillUrl}/api/bot-alert`, { method: "POST", headers: { authorization: `Bearer ${syncSecret}`, "content-type": "application/json" }, body: JSON.stringify({ bot: "Nailie", reason }) }).catch((error) => log("admin alert failed", error.message));
+  // Retry until the API confirms the e-mail was accepted, at most once a minute.
+  if (loginAlertSent || (lastAlertAttemptAt && Date.now() - lastAlertAttemptAt < 60_000)) return;
+  lastAlertAttemptAt = Date.now();
+  try {
+    const response = await fetch(`${mainaillUrl}/api/bot-alert`, { method: "POST", headers: { authorization: `Bearer ${syncSecret}`, "content-type": "application/json" }, body: JSON.stringify({ bot: "Nailie", reason }), signal: AbortSignal.timeout(20_000) });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok || result.ok !== true || result.result?.ok !== true) throw new Error(result.reason || result.message || result.result?.reason || `Alert HTTP ${response.status}`);
+    loginAlertSent = true;
+    log("admin alert accepted by email provider");
+  } catch (error) {
+    log("admin alert failed; will retry", error.message);
+  }
 }
 
-function isLoginPage(page) {
-  return page.locator('input[type="password"]:visible').count().then((count) => count > 0).catch(() => false) || (/login|sign-in|signin/i.test(page.url()) && !/staff-schedule|mysalon/i.test(page.url()));
+function resetLoginAlertState() {
+  loginAlertSent = false;
+  lastAlertAttemptAt = 0;
+  autoLoginAttempts = 0;
+  loginRequiredSince = 0;
 }
 
-async function tryAutoLogin(page) {
-  if (autoLoginAttempts >= maxAutoLoginAttempts) return false;
-  // Only ever type the Nailie password into a Nailie page.
+async function isLoginPage(page) {
   let host = "";
   try { host = new URL(page.url()).hostname.toLowerCase(); } catch {}
-  if (!(host === "nailie.jp" || host.endsWith(".nailie.jp"))) { log(`Nailie auto-login skipped on unexpected host ${host || "(none)"}`); return false; }
+  if (host.endsWith(".auth0.com")) return true;
+  if (/login|sign-in|signin/i.test(page.url()) && !/staff-schedule|mysalon/i.test(page.url())) return true;
+  return page.locator('input[type="password"]:visible').count().then((count) => count > 0).catch(() => false);
+}
+
+// Returns { loggedIn, reason }; reason explains why auto-login could not run.
+async function tryAutoLogin(page) {
+  if (autoLoginAttempts >= maxAutoLoginAttempts) return { loggedIn: false, reason: `đã thử tự đăng nhập ${autoLoginAttempts} lần không thành công` };
+  // Only ever type the Nailie password into a Nailie login page.
+  let host = "";
+  try { host = new URL(page.url()).hostname.toLowerCase(); } catch {}
+  if (!isNailieLoginHost(host)) { log(`Nailie auto-login skipped on unexpected host ${host || "(none)"}`); return { loggedIn: false, reason: `trang đăng nhập lạ (${host || "không rõ"})` }; }
   const password = page.locator('input[type="password"]:visible, input[name*="password" i]:visible').first();
-  if (!await password.count()) { log("Nailie auto-login: password field not found"); return false; }
+  if (!await password.count()) { log("Nailie auto-login: password field not found"); return { loggedIn: false, reason: "không tìm thấy ô mật khẩu" }; }
   const user = page.locator('input[type="email"]:visible, input[autocomplete="username"]:visible, input[name*="email" i]:visible, input[name*="login" i]:visible, input[name*="username" i]:visible, input[type="text"]:visible').first();
-  if (!await user.count()) { log("Nailie auto-login: username field not found"); return false; }
+  if (!await user.count()) { log("Nailie auto-login: username field not found"); return { loggedIn: false, reason: "không tìm thấy ô email" }; }
   const currentUser = String(await user.inputValue().catch(() => "")).trim();
   const currentPassword = String(await password.inputValue().catch(() => ""));
   const credentials = await currentLoginCredentials("nailie", { username: loginUsername, password: loginPassword });
@@ -65,19 +98,34 @@ async function tryAutoLogin(page) {
     await password.fill(credentials.password);
   } else if (!currentUser || !currentPassword) {
     log("Nailie auto-login skipped: configure NAILIE_USERNAME and NAILIE_PASSWORD or fill the visible form");
-    return false;
+    return { loggedIn: false, reason: "chưa lưu ID/mật khẩu Nailie trong Bot Manager" };
   }
-  const submit = page.locator('button[type="submit"], input[type="submit"], button:has-text("ログイン"), button:has-text("Login"), button:has-text("Sign in")').first();
-  if (!await submit.count()) { log("Nailie auto-login: submit button not found"); return false; }
+  const submit = page.locator('button.auth0-lock-submit, button[type="submit"], input[type="submit"], button:has-text("ログイン"), button:has-text("Login"), button:has-text("Sign in")').first();
+  if (!await submit.count()) { log("Nailie auto-login: submit button not found"); return { loggedIn: false, reason: "không tìm thấy nút ログイン" }; }
   autoLoginAttempts += 1;
   await waitBeforeOperation();
   await submit.click();
+  // Auth0 redirects back to salon.nailie.jp after a successful login.
+  await page.waitForURL((target) => /(^|\.)nailie\.jp$/i.test(target.hostname), { timeout: 30_000 }).catch(() => {});
   await page.waitForLoadState("domcontentloaded", { timeout: 20_000 }).catch(() => {});
   await new Promise((resolve) => setTimeout(resolve, 1500));
   const loggedIn = !await isLoginPage(page);
   log(loggedIn ? "Nailie auto-login succeeded" : "Nailie auto-login needs visible verification");
-  if (loggedIn) { autoLoginAttempts = 0; loginAlertSent = false; }
-  return loggedIn;
+  if (loggedIn) resetLoginAlertState();
+  return { loggedIn, reason: loggedIn ? "" : "sai ID/mật khẩu hoặc Nailie yêu cầu xác minh" };
+}
+
+// Called every time the worker finds itself on the login page.
+async function handleLoginRequired(page) {
+  if (!loginRequiredSince) loginRequiredSince = Date.now();
+  const { loggedIn, reason } = await tryAutoLogin(page);
+  if (loggedIn) return true;
+  log("LOGIN_REQUIRED: sign in to Nailie in the visible browser", reason);
+  const waitedMs = Date.now() - loginRequiredSince;
+  if (autoLoginAttempts >= maxAutoLoginAttempts || waitedMs >= loginAlertAfterMs) {
+    await alertAdmin(`Nailie bị đăng xuất ${Math.round(waitedMs / 60_000)} phút, bot không tự đăng nhập được: ${reason}. Hãy mở Chrome của bot và đăng nhập lại Nailie.`);
+  }
+  return false;
 }
 
 let logLines = 0;
@@ -466,11 +514,12 @@ async function navigateWithRetry(page) {
     try {
       await page.goto(url, { waitUntil: "domcontentloaded", timeout: 45_000 });
       if (!await isLoginPage(page)) return true;
-      if (await tryAutoLogin(page)) return true;
+      if (await handleLoginRequired(page)) return true;
+      lastError = null;
     } catch (error) { lastError = error; log("Nailie navigation failed", `${attempt}/2 ${error.message}`); }
     await new Promise((resolve) => setTimeout(resolve, 1500 * attempt));
   }
-  await alertAdmin(lastError?.message || "Trang đăng nhập vẫn hiển thị sau 2 lần thử");
+  if (lastError) await alertAdmin(`Không mở được Nailie sau 2 lần thử: ${lastError.message}`);
   return false;
 }
 
@@ -507,16 +556,12 @@ async function run() {
         log("Nailie scan tab restored");
       }
       if (await isLoginPage(scanPage)) {
-        const recovered = await tryAutoLogin(scanPage);
-        if (!recovered) {
-          log("LOGIN_REQUIRED: sign in to Nailie in the visible browser");
-          if (autoLoginAttempts >= maxAutoLoginAttempts) await alertAdmin("Nailie không tự đăng nhập được sau 2 lần thử; hãy kiểm tra Chrome của bot");
+        if (!await handleLoginRequired(scanPage)) {
+          await sleep(Math.min(pollMs, 60_000));
+          continue;
         }
-        await sleep(Math.min(pollMs, 60_000));
-        continue;
       }
-      loginAlertSent = false;
-      autoLoginAttempts = 0;
+      resetLoginAlertState();
       if (await isLoginPage(page) && !await navigateWithRetry(page)) throw new Error("Nailie task tab is not signed in");
       const handledTasks = await processPriorityTasks(page);
       if (handledTasks) log("Nailie scan resumed after priority tasks", String(handledTasks));
