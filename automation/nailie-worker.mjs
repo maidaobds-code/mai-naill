@@ -14,7 +14,8 @@ import { chromium } from "playwright";
 import { awaitTaskCompletion } from "./task-guard.mjs";
 import { detailFields, nailieBookingDetails } from "./booking-details.mjs";
 import { isExpiredCapacityTask } from "../lib/syncTaskExpiry.js";
-import { cancelledAfterCompleteSweep, createTieredScanPlanner, currentLoginCredentials, dateKey, waitBeforeOperation as waitWithOperationDelay } from "./worker-utils.mjs";
+import { cancelledAfterCompleteSweep, createTieredScanPlanner, currentLoginCredentials, dateKey, japanDateKey, waitBeforeOperation as waitWithOperationDelay } from "./worker-utils.mjs";
+import { adaptiveScanConfigFromEnv, createAdaptiveScanSchedule, describeScanState } from "./scan-schedule.mjs";
 import { CHROME_START_TIMEOUT_MS, cdpAlive, clearProfileCaches, createFailureBackoff, killProfileChrome, lightweightChromeFlags, nightlyRecycleDue, recycleAndExit, rotateLog, startStallWatchdog, waitForCdp } from "./chrome-health.mjs";
 
 const url = process.env.NAILIE_SCHEDULE_URL || `https://salon.nailie.jp/mysalon/staff-schedule?page=1&date=${dateKey()}&showBooking=true`;
@@ -389,11 +390,14 @@ async function scanExternalBookings(page, date) {
   const payload = await response.json();
   const records = Array.isArray(payload?.data?.data) ? payload.data.data : [];
   const fingerprint = JSON.stringify(records.map((record) => ({ id: record.id, status: record.status, start: record.startTime, end: record.endTime, updated: record.updatedAt, orders: record.orders?.map((item) => [item?.staff?.id, item?.serviceName]), details: nailieBookingDetails(record) })).sort((a, b) => String(a.id).localeCompare(String(b.id))));
-  if (observedFingerprints.get(date) === fingerprint) {
+  const previousFingerprint = observedFingerprints.get(date);
+  // The first read of a date after start-up is a baseline, not a change.
+  const changed = previousFingerprint !== undefined && previousFingerprint !== fingerprint;
+  if (previousFingerprint === fingerprint) {
     log("Nailie schedule unchanged; skipping sync", date);
     try {
       const observations = JSON.parse(await fs.readFile(observationFile, "utf8")) || {};
-      return { activeIds: observations[date] || [], removedIds: [] };
+      return { activeIds: observations[date] || [], removedIds: [], changed: false };
     } catch {
       // Reconcile again if the persisted observation was lost.
     }
@@ -427,7 +431,7 @@ async function scanExternalBookings(page, date) {
   const previousIds = Array.isArray(observations[date]) ? observations[date] : null;
   const removedIds = previousIds ? previousIds.filter((id) => !activeIds.includes(id)) : [];
   log("Nailie external bookings scanned", JSON.stringify({ date, found: records.length, imported }));
-  return { activeIds, removedIds, fingerprint };
+  return { activeIds, removedIds, fingerprint, changed: changed || removedIds.length > 0 };
 }
 
 async function applyExactSlotTask(page, task) {
@@ -534,8 +538,13 @@ async function run() {
   let scanPage = await context.newPage();
   await makeLightweight(scanPage);
   await navigateWithRetry(scanPage);
-  log("Nailie worker started", `dryRun=${dryRun} pollMs=${pollMs} today=3min week=10min month=distributed`);
-  const scanPlanner = createTieredScanPlanner();
+  // Today is read on every scan; one other date rotates (week every 10 min at
+  // most, month distributed). The adaptive schedule decides when scans run;
+  // Mainaill sync tasks are still checked every pollMs.
+  const scanPlanner = createTieredScanPlanner({ firstOffset: 1 });
+  const scanSchedule = createAdaptiveScanSchedule({ config: adaptiveScanConfigFromEnv() });
+  const { fastIntervalMs, fastScans, backoffIntervalsMs } = scanSchedule.config;
+  log("Nailie worker started", `dryRun=${dryRun} pollMs=${pollMs} adaptiveScan=${fastIntervalMs / 60_000}min x${fastScans} then ${backoffIntervalsMs.map((ms) => `${ms / 60_000}min`).join("/")} today+1date/scan`);
   const backoff = createFailureBackoff();
   const startedAt = Date.now();
 
@@ -566,20 +575,27 @@ async function run() {
       if (await isLoginPage(page) && !await navigateWithRetry(page)) throw new Error("Nailie task tab is not signed in");
       const handledTasks = await processPriorityTasks(page);
       if (handledTasks) log("Nailie scan resumed after priority tasks", String(handledTasks));
-      const scanPlan = scanPlanner.next();
-      if (!scanPlan) {
+      if (!scanSchedule.isDue()) {
         backoff.success();
-        await sleep(pollMs);
+        await sleep(Math.max(1_000, Math.min(pollMs, scanSchedule.msUntilDue())));
         continue;
       }
+      const scanPlan = scanPlanner.next();
+      const scanDates = [japanDateKey(), ...(scanPlan ? [scanPlan.date] : [])];
       const scannedDates = new Map();
-      await waitBeforeOperation();
-      const observation = await scanExternalBookings(scanPage, scanPlan.date);
-      scannedDates.set(scanPlan.date, observation);
+      let changed = false;
+      let removed = false;
+      for (const date of scanDates) {
+        await waitBeforeOperation();
+        const observation = await scanExternalBookings(scanPage, date);
+        scannedDates.set(date, observation);
+        changed ||= observation.changed;
+        removed ||= observation.removedIds.length > 0;
+      }
       // A reservation missing from one date may have moved to another. Only
       // this exceptional case triggers a full, spaced verification sweep.
-      if (observation.removedIds.length) {
-        log("Nailie booking disappeared; verifying destination before cancellation", scanPlan.date);
+      if (removed) {
+        log("Nailie booking disappeared; verifying destination before cancellation", scanDates.join(","));
         const today = Date.now();
         for (let offset = 0; offset < 31; offset += 1) {
           const date = dateKey(new Date(today + offset * 86_400_000));
@@ -599,13 +615,14 @@ async function run() {
       for (const [date, result] of scannedDates) {
         if (result.fingerprint) observedFingerprints.set(date, result.fingerprint);
       }
-      scanPlanner.complete(scanPlan);
+      if (scanPlan) scanPlanner.complete(scanPlan);
+      log("Nailie scan interval", `${describeScanState(scanSchedule.record(changed))} dates=${scanDates.join(",")}`);
       backoff.success();
     } catch (error) {
       const failures = backoff.failure();
       log("worker error", `${error?.stack || error?.message || String(error)} (lỗi liên tiếp ${failures}, chờ ${Math.round(backoff.delay(pollMs) / 1000)}s)`);
     }
-    await sleep(backoff.delay(pollMs));
+    await sleep(backoff.failures ? backoff.delay(pollMs) : Math.max(1_000, Math.min(pollMs, scanSchedule.msUntilDue())));
   }
 }
 

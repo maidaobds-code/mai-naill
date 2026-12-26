@@ -15,7 +15,8 @@ import { chromium } from "playwright";
 import { compactSalonboardName as compactName, salonboardStaffHeaderName as staffHeaderName } from "../lib/salonboardNames.mjs";
 import { awaitTaskCompletion } from "./task-guard.mjs";
 import { detailFields, parseHotReservationText } from "./booking-details.mjs";
-import { createTieredScanPlanner, currentLoginCredentials, waitBeforeOperation as waitWithOperationDelay } from "./worker-utils.mjs";
+import { createTieredScanPlanner, currentLoginCredentials, japanDateKey, waitBeforeOperation as waitWithOperationDelay } from "./worker-utils.mjs";
+import { adaptiveScanConfigFromEnv, createAdaptiveScanSchedule, describeScanState } from "./scan-schedule.mjs";
 import { CHROME_START_TIMEOUT_MS, cdpAlive, clearProfileCaches, createFailureBackoff, killProfileChrome, lightweightChromeFlags, nightlyRecycleDue, recycleAndExit, rotateLog, startStallWatchdog, waitForCdp } from "./chrome-health.mjs";
 
 const url = process.env.SALONBOARD_SCHEDULE_URL || "https://salonboard.com/login/";
@@ -335,10 +336,13 @@ async function scanExternalBookings(page, date) {
   for (const record of records) record.externalBookingId = createHash("sha256").update([date, record.externalStaff, record.start, record.end, record.customer].join("|")).digest("hex").slice(0, 32);
   const detailsChanged = await loadHotBookingDetails(page, date, records);
   const fingerprint = JSON.stringify(records.map(({ rowIndex, itemIndex, externalBookingId, ...record }) => record).sort((a, b) => `${a.externalStaff}|${a.start}|${a.end}|${a.customer}`.localeCompare(`${b.externalStaff}|${b.start}|${b.end}|${b.customer}`)));
-  if (!detailsChanged && observedFingerprints.get(`bookings:${date}`) === fingerprint) {
+  const previousFingerprint = observedFingerprints.get(`bookings:${date}`);
+  if (!detailsChanged && previousFingerprint === fingerprint) {
     log("SALON BOARD schedule unchanged; skipping sync", date);
-    return;
+    return { changed: false };
   }
+  // The first read of a date after start-up is a baseline, not a change.
+  const changed = previousFingerprint !== undefined && previousFingerprint !== fingerprint;
   let observations = {};
   try { observations = JSON.parse(await fs.readFile(observationFile, "utf8")) || {}; } catch {}
   const activeIds = [];
@@ -364,6 +368,7 @@ async function scanExternalBookings(page, date) {
   await fs.writeFile(observationFile, JSON.stringify(observations, null, 2), "utf8");
   observedFingerprints.set(`bookings:${date}`, fingerprint);
   log("SALON BOARD external bookings scanned", JSON.stringify({ date, found: records.length, imported }));
+  return { changed };
 }
 
 async function scanExternalClosedPeriods(page, date) {
@@ -400,6 +405,10 @@ async function scanExternalClosedPeriods(page, date) {
   const result = await response.json().catch(() => ({}));
   if (!response.ok || !result.ok) throw new Error(result.message || `Mainaill closed-period ingest HTTP ${response.status}`);
   log("SALON BOARD closed periods scanned", JSON.stringify({ date, found: records.length, imported: result.imported }));
+  const fingerprint = JSON.stringify(periods.map(({ staff, start, end }) => `${staff}|${start}|${end}`).sort());
+  const previousFingerprint = observedFingerprints.get(`closed:${date}`);
+  observedFingerprints.set(`closed:${date}`, fingerprint);
+  return { changed: previousFingerprint !== undefined && previousFingerprint !== fingerprint };
 }
 
 async function fetchSyncTasks() {
@@ -815,9 +824,14 @@ async function run() {
   // on about:blank.
   const navigated = manualVerificationRequired && page.url() !== "about:blank" ? true : await navigate(page);
   if (!navigated) await alertAdmin("Không mở được SALON BOARD sau 3 lần thử");
-  log("SALON BOARD worker started", `dryRun=${dryRun} pollMs=${pollMs} scanDays=31 today=3min week=10min month=distributed`);
+  // Today is read on every scan; one other date rotates (week every 10 min at
+  // most, month distributed). The adaptive schedule decides when scans run;
+  // Mainaill sync tasks are still checked every pollMs.
+  const scanPlanner = createTieredScanPlanner({ firstOffset: 1 });
+  const scanSchedule = createAdaptiveScanSchedule({ config: adaptiveScanConfigFromEnv() });
+  const { fastIntervalMs, fastScans, backoffIntervalsMs } = scanSchedule.config;
+  log("SALON BOARD worker started", `dryRun=${dryRun} pollMs=${pollMs} scanDays=31 adaptiveScan=${fastIntervalMs / 60_000}min x${fastScans} then ${backoffIntervalsMs.map((ms) => `${ms / 60_000}min`).join("/")} today+1date/scan`);
 
-  const scanPlanner = createTieredScanPlanner();
   const backoff = createFailureBackoff();
   const startedAt = Date.now();
   for (;;) {
@@ -882,25 +896,31 @@ async function run() {
       autoLoginAttempts = 0;
       await processPriorityTasks(page);
       if (Date.now() < hotErrorUntil) continue;
-      const scanPlan = scanPlanner.next();
-      if (!scanPlan) {
+      if (!scanSchedule.isDue()) {
         backoff.success();
-        await sleep(pollMs);
+        await sleep(Math.max(1_000, Math.min(pollMs, scanSchedule.msUntilDue())));
         continue;
       }
-      if (scanPlan.date.endsWith("-12-31") || scanPlan.date.endsWith("-01-01")) {
-        log("SALON BOARD holiday scan skipped", scanPlan.date);
-        scanPlanner.complete(scanPlan);
-        await sleep(pollMs);
-        continue;
+      const scanPlan = scanPlanner.next();
+      const scanDates = [japanDateKey(), ...(scanPlan ? [scanPlan.date] : [])];
+      let changed = false;
+      for (const date of scanDates) {
+        if (date.endsWith("-12-31") || date.endsWith("-01-01")) {
+          log("SALON BOARD holiday scan skipped", date);
+          continue;
+        }
+        log("SALON BOARD tiered scan", JSON.stringify({ date, offset: date === scanPlan?.date ? scanPlan.offset : 0 }));
+        const bookings = await scanExternalBookings(page, date);
+        // A scan can take long enough for a move/repair task to arrive. Pause the
+        // scan between page operations, finish every queued repair, then resume.
+        if (await processPriorityTasks(page)) log("SALON BOARD scan paused for priority tasks; resuming same date", date);
+        const closed = await scanExternalClosedPeriods(page, date);
+        changed ||= bookings.changed || closed.changed;
+        // Reading the schedule keeps the session alive as well as the keep-alive visit.
+        lastKeepAliveAt = Date.now();
       }
-      log("SALON BOARD tiered scan", JSON.stringify(scanPlan));
-      await scanExternalBookings(page, scanPlan.date);
-      // A scan can take long enough for a move/repair task to arrive. Pause the
-      // scan between page operations, finish every queued repair, then resume.
-      if (await processPriorityTasks(page)) log("SALON BOARD scan paused for priority tasks; resuming same date", scanPlan.date);
-      await scanExternalClosedPeriods(page, scanPlan.date);
-      scanPlanner.complete(scanPlan);
+      if (scanPlan) scanPlanner.complete(scanPlan);
+      log("SALON BOARD scan interval", `${describeScanState(scanSchedule.record(changed))} dates=${scanDates.join(",")}`);
       backoff.success();
     } catch (error) {
       const failures = backoff.failure();
@@ -911,7 +931,7 @@ async function run() {
       }
       if (/Target page, context or browser has been closed/i.test(error?.message || "")) return recycleAndExit({ profileDir, log, reason: "browser tab was closed" });
     }
-    await sleep(backoff.delay(pollMs));
+    await sleep(backoff.failures ? backoff.delay(pollMs) : Math.max(1_000, Math.min(pollMs, scanSchedule.msUntilDue())));
   }
 }
 

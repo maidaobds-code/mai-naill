@@ -31,6 +31,6 @@ assert.match(nailie, /createTieredScanPlanner/);
 assert.match(nailie, /scanPage = await context\.newPage\(\)/);
 assert.match(nailie, /await processPriorityTasks\(page\)/);
 assert.ok(nailie.indexOf('const handledTasks = await processPriorityTasks(page)') < nailie.indexOf('const scanPlan = scanPlanner.next()'));
-assert.match(nailie, /scanExternalBookings\(scanPage, scanPlan\.date\)/);
+assert.match(nailie, /scanExternalBookings\(scanPage, date\)/);
 assert.match(nailie, /await waitBeforeOperation\(\);\s+const observation = await scanExternalBookings/);
 console.log('PASS today every 3 minutes, week every 10 minutes, month distributed, Japan dates, spaced Nailie reads');

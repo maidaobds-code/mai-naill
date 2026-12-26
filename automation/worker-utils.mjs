@@ -34,25 +34,33 @@ export function cancelledAfterCompleteSweep(scannedDates) {
   return [...removed].filter((id) => !active.has(id));
 }
 
+export function japanDateKey(at = Date.now(), offsetDays = 0) {
+  return new Date(at + 9 * 3_600_000 + offsetDays * 86_400_000).toISOString().slice(0, 10);
+}
+
 // One date per poll keeps navigation spaced out. The next seven dates are
 // staggered through each ten-minute window; later dates are spread over a day.
-export function createTieredScanPlanner({ now = Date.now(), horizonDays = 31 } = {}) {
+// `firstOffset: 1` leaves today out, for callers that scan today every cycle.
+// When polls are sparse, the most overdue date goes first so that no date is
+// starved by dates that become due more often.
+export function createTieredScanPlanner({ now = Date.now(), horizonDays = 31, firstOffset = 0 } = {}) {
   const intervals = Array.from({ length: horizonDays }, (_, offset) => offset === 0 ? 3 * 60_000 : offset <= 7 ? 10 * 60_000 : 24 * 60 * 60_000);
   const distantDays = Math.max(1, horizonDays - 8);
-  const due = intervals.map((_, offset) => now + (offset === 0 ? 0 : offset <= 7 ? (offset - 1) * 10 * 60_000 / 7 : (offset - 8) * 24 * 60 * 60_000 / distantDays));
+  const due = intervals.map((_, offset) => offset < firstOffset ? Infinity : now + (offset === 0 ? 0 : offset <= 7 ? (offset - 1) * 10 * 60_000 / 7 : (offset - 8) * 24 * 60 * 60_000 / distantDays));
   return {
     next(at = Date.now()) {
-      const offset = due.findIndex((time) => time <= at);
+      let offset = -1;
+      for (let index = 0; index < due.length; index += 1) {
+        if (due[index] <= at && (offset < 0 || due[index] < due[offset])) offset = index;
+      }
       if (offset < 0) return null;
-      const date = new Date(at + 9 * 3_600_000 + offset * 86_400_000).toISOString().slice(0, 10);
-      return { date, offset };
+      return { date: japanDateKey(at, offset), offset };
     },
     complete(plan, at = Date.now()) {
       due[plan.offset] = at + intervals[plan.offset];
     },
   };
 }
-
 
 // Interleave nearby dates with one distant date every interval; never catch up
 // missed intervals in a burst after sleep or a long-running sync task.

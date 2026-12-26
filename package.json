@@ -1,6 +1,6 @@
 {
   "name": "nail-japan-mvp",
-  "version": "0.1.43",
+  "version": "0.1.45",
   "description": "Mainaill desktop booking synchronization manager",
   "author": "Mainaill",
   "private": true,
@@ -15,6 +15,7 @@
     "test:salon-capacity": "node artifacts/booking-qa/salon-capacity-check.mjs",
     "test:automation-config": "node artifacts/booking-qa/automation-config-check.mjs",
     "test:task-guard": "node artifacts/booking-qa/task-guard-check.mjs",
+    "test:adaptive-scan": "node artifacts/booking-qa/adaptive-scan-schedule-check.mjs",
     "test:expired-capacity": "node artifacts/booking-qa/expired-capacity-task-check.mjs",
     "test:refactor-safety": "node artifacts/booking-qa/refactor-safety-check.mjs",
     "test:bot-slow-pc": "node artifacts/booking-qa/bot-slow-pc-check.mjs",

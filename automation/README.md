@@ -113,3 +113,21 @@ Các biến END_OF_DAY cũ không còn được sử dụng. Nailie giữ nguyê
 
 Kiểm thử: calendar-workflow-check.mjs, calendar-workflow-ui-check.mjs,
 bot-alert-check.mjs, salonboard-login-form-check.mjs và các script test trong package.json.
+
+## Quét thích ứng (adaptive scan)
+
+Cả SALON BOARD và Nailie: mỗi lần quét đọc ngày hôm nay và một ngày luân phiên
+(tuần tới tối đa 10 phút/lần, các ngày sau rải trong ngày; ngày quá hạn lâu nhất
+được quét trước). Khoảng cách giữa các lần quét do `automation/scan-schedule.mjs` quyết định:
+
+- Phát hiện thay đổi lịch (dấu vân tay ngày khác lần đọc trước, hoặc booking biến mất):
+  quét mỗi 2 phút, 5 lần liên tiếp.
+- 5 lần đó không có gì thay đổi: 3 phút, rồi 5, 10 phút (giữ ở 10 phút).
+- Bất cứ lúc nào có thay đổi: quay lại 2 phút × 5 lần. Bot khởi động ở chế độ 2 phút;
+  lần đọc đầu tiên của mỗi ngày chỉ là mốc so sánh, không tính là thay đổi.
+- Task đồng bộ từ Mainaill vẫn được kiểm tra mỗi pollMs (45–90 giây) như cũ.
+- Log: dòng `scan interval changed=... next=...min mode=fast|backoff`.
+
+Cấu hình tùy chọn: SCAN_FAST_INTERVAL_MS (120000), SCAN_FAST_COUNT (5),
+SCAN_BACKOFF_INTERVALS_MS ("180000,300000,600000"). Tối thiểu 1 phút.
+Test: `npm run test:adaptive-scan`.
