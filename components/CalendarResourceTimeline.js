@@ -271,9 +271,11 @@ export default function CalendarResourceTimeline({ label = "Calendar", language 
   const selectedDayBookings = bookings.filter((booking) => sameBookingDate(booking, selectedDate));
   const pendingDayBookings = selectedDayBookings.filter((booking) => booking.assignmentStatus === "PENDING_ASSIGNMENT");
   const mappedStaffKeys = new Set(staff.flatMap((member) => [String(member.id || ""), comparableStaffName(member.name)]).filter(Boolean));
+  // `unmapped`, not `external`: every saved staff member has an `external`
+  // object with their HOT/Nailie account names.
   const externalStaff = [...new Map(selectedDayBookings.filter((booking) => booking.staff && !mappedStaffKeys.has(String(booking.staffId || "")) && !mappedStaffKeys.has(comparableStaffName(booking.staff))).map((booking) => {
     const name = calendarStaffName(booking.staff);
-    return [comparableStaffName(name), { id: `external-${comparableStaffName(name)}`, name, color: "#f59e0b", status: "HOT · chưa mapping", external: true }];
+    return [comparableStaffName(name), { id: `external-${comparableStaffName(name)}`, name, color: "#f59e0b", status: "HOT · chưa mapping", unmapped: true }];
   })).values()];
   const offStaffBookings=selectedDayBookings.filter(booking=>staff.some(member=>staffIsOffAllDay(member,selectedDate,settings)&&(String(booking.staffId)===String(member.id)||booking.staff===member.name)));
   // Keep every configured employee visible. Closed/holiday periods are rendered
@@ -423,6 +425,8 @@ export default function CalendarResourceTimeline({ label = "Calendar", language 
   }
 
   useEffect(()=>()=>{ clearTimeout(pressRef.current); moveRef.current=null; },[]);
+  // Show the drag result (including errors such as a taken slot), then hide it.
+  useEffect(()=>{ if(!moveStatus||movingId)return; const timer=setTimeout(()=>setMoveStatus(""),6000); return ()=>clearTimeout(timer); },[moveStatus,movingId]);
   function beginBookingMove(event, booking) {
     if (event.pointerType === "touch" && suppressTouchActionRef.current) return;
     if(event.button !== undefined && event.button !== 0) return;
@@ -675,6 +679,7 @@ export default function CalendarResourceTimeline({ label = "Calendar", language 
         </div>
       </div>
 
+      {moveStatus && createPortal(<p className="bookingMoveToast" role="status">{moveStatus}</p>, document.body)}
       {dragPreview && createPortal(<div className="bookingDragGhost" style={{left:dragPreview.left,top:dragPreview.top,width:dragPreview.width,minHeight:dragPreview.height}}><strong>{dragPreview.target?.start||dragPreview.booking.start}–{dragPreview.end||dragPreview.booking.end}</strong><span>{dragPreview.booking.customer}</span><small>{staff.find(member=>String(member.id)===String(dragPreview.target?.staffId))?.name||"Kéo đến ô lịch mới"}</small></div>,document.body)}
       {offStaffBookings.length>0 && <div className="bookingMoveHint"><strong>Lịch hẹn của nhân viên đang nghỉ — cần sắp xếp lại:</strong>{offStaffBookings.map(booking=><button className="ghost" key={booking.id} onClick={()=>{setSelected(booking);setModalOpen(true);}}>{booking.staff} · {booking.start}–{booking.end} · {booking.customer}</button>)}</div>}
       <div className="calendarSummary">
@@ -695,7 +700,7 @@ export default function CalendarResourceTimeline({ label = "Calendar", language 
             <div className="resourceHeader">{c.staff}</div>
             <div className="timeAxis" style={{ gridTemplateColumns: `repeat(${visibleIntervalSlots.length}, var(--timeline-slot-width))` }}>{visibleIntervalSlots.map((hour) => <span key={hour}>{hour}</span>)}</div>
             {calendarStaff.map((member) => {
-              const memberBookings = selectedDayBookings.filter((booking) => member.external ? comparableStaffName(booking.staff) === comparableStaffName(member.name) : comparableStaffName(booking.staff) === comparableStaffName(member.name) || String(booking.staffId || "") === String(member.id));
+              const memberBookings = selectedDayBookings.filter((booking) => member.unmapped ? comparableStaffName(booking.staff) === comparableStaffName(member.name) : comparableStaffName(booking.staff) === comparableStaffName(member.name) || String(booking.staffId || "") === String(member.id));
               const bookingLayout = overlapLayout(memberBookings);
               const bookingLaneCount = Math.max(1, ...[...bookingLayout.values()].map((item) => item.lanes));
               const memberClosedRanges = closedRangesFor(member);
@@ -706,7 +711,7 @@ export default function CalendarResourceTimeline({ label = "Calendar", language 
                     <div><strong>{member.name}</strong><span>{member.status}</span></div>
                   </div>
                   <div className="resourceLane" data-member={member.id} style={{ backgroundSize: "var(--timeline-slot-width) 100%", height: bookingLaneCount > 1 ? `${Math.max(76, 10 + bookingLaneCount * 28 + 26)}px` : undefined }}>
-                    {!member.external && memberClosedRanges.map((range) => <button type="button" className="closedScheduleBlock" key={`${member.id}-${range.scope}-${range.start}-${range.end}`} style={{ left: range.left, width: range.width }} title={`${range.label}: ${range.start} - ${range.end}`} onClick={() => { setSelected({ ...blankBooking(selectedDate, range.start, member), start: range.start, end: range.end, closedScope: range.scope }); setModalOpen(true); }} aria-label={`${range.label} ${range.start}-${range.end}. Nhấn để bỏ khóa.`} />)}
+                    {!member.unmapped && memberClosedRanges.map((range) => <button type="button" className="closedScheduleBlock" key={`${member.id}-${range.scope}-${range.start}-${range.end}`} style={{ left: range.left, width: range.width }} title={`${range.label}: ${range.start} - ${range.end}`} onClick={() => { setSelected({ ...blankBooking(selectedDate, range.start, member), start: range.start, end: range.end, closedScope: range.scope }); setModalOpen(true); }} aria-label={`${range.label} ${range.start}-${range.end}. Nhấn để bỏ khóa.`} />)}
                     {dragPreview?.target?.staffId===String(member.id) && dragPreview.end && <div className="bookingDropPreview" style={{left:`${(toMinutes(dragPreview.target.start)-startMinutes)/(endMinutes-startMinutes)*100}%`,width:`${(toMinutes(dragPreview.booking.end)-toMinutes(dragPreview.booking.start))/(endMinutes-startMinutes)*100}%`}}>{dragPreview.target.start}–{dragPreview.end}</div>}
                     <div className="slotHitGrid" style={{ gridTemplateColumns: `repeat(${visibleIntervalSlots.length}, var(--timeline-slot-width))` }}>
                       {visibleIntervalSlots.map((hour) => (
@@ -715,7 +720,7 @@ export default function CalendarResourceTimeline({ label = "Calendar", language 
                           key={`${member.id}-${hour}`}
                           data-hour={hour}
                           data-member={member.id}
-                          disabled={member.external}
+                          disabled={member.unmapped}
                           style={{ "--paint-color": member.color }}
                           onPointerDown={(event) => beginPaint(event, hour, member)}
                           onPointerMove={movePaint}

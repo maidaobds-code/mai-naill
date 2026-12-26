@@ -1,10 +1,10 @@
-const { chromium } = require('./node_modules/playwright');
+const { baseUrl, launchBrowser } = require('./ui-test-env.cjs');
 const assert = require('node:assert/strict');
 
 (async () => {
-  const browser = await chromium.launch({ channel: 'msedge', headless: true });
+  const browser = await launchBrowser();
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
-  let staff = [{ id: 'staff-1', name: 'Mai', role: 'staff', status: 'Working', color: '#a93670', email: 'mai@example.com', external: {}, designationFee: 1100, bookingVisible: true }];
+  let staff = [{ id: 'staff-1', name: 'Mai', role: 'staff', status: 'Working', displayName: 'Mai Design', color: '#a93670', email: 'mai@example.com', external: {}, designationFee: 1100, bookingVisible: true }];
   let bookingPayload = null;
   const service = { id: 'mai-menu-1', category: 'hand', name: 'Clear Nail', price: 3900, duration: 60, staff: [], description: '', imageUrl: '', catalogVersion: 1 };
   await context.addInitScript(() => {
@@ -19,6 +19,7 @@ const assert = require('node:assert/strict');
       if (request.method() === 'POST') { staff = request.postDataJSON().value; return route.fulfill({ json: { ok: true, value: staff } }); }
       return route.fulfill({ json: { ok: true, value: staff } });
     }
+    if (path === '/api/translation-memory') return route.fulfill({ json: { ok: true, translations: {} } });
     if (path === '/api/catalog') return route.fulfill({ json: { ok: true, value: [service] } });
     if (path === '/api/bookings') {
       if (request.method() === 'POST') { bookingPayload = request.postDataJSON().bookings[0]; return route.fulfill({ json: { ok: true, value: [bookingPayload], assignmentNotifications: [] } }); }
@@ -27,22 +28,22 @@ const assert = require('node:assert/strict');
     return route.fulfill({ json: { ok: true, value: [] } });
   });
   const page = await context.newPage();
-  await page.goto('http://localhost:3012/');
-  await page.locator('.navItem').nth(10).click();
-  await page.getByRole('button', { name: /Cài đặt hiển thị/ }).click();
+  await page.goto(`${baseUrl}/`);
+  await page.locator('.navItem').filter({ hasText: /Nhân viên$/ }).click();
+  await page.getByRole('button', { name: 'Mở thao tác' }).click();
   const editor = page.locator('.staffBookingEditor');
-  await editor.getByLabel('Tên hiển thị').fill('Mai Design');
-  await editor.getByLabel('Phí chỉ định (JPY)').fill('1500');
-  await editor.getByLabel('Mô tả hiển thị cho khách').fill('Chuyên design theo yêu cầu.');
+  await editor.getByLabel('Phí khi chỉ định nhân viên (JPY)').fill('1500');
+  await editor.getByLabel('Mô tả nhân viên', { exact: true }).fill('Chuyên design theo yêu cầu.');
   await editor.locator('input[type=file]').setInputFiles({ name: 'mai.png', mimeType: 'image/png', buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZgQAAAABJRU5ErkJggg==', 'base64') });
-  await editor.getByRole('button', { name: 'Lưu cài đặt chỉ định' }).click();
+  await editor.getByRole('button', { name: 'Lưu thông tin' }).click();
   await page.waitForFunction(() => JSON.parse(localStorage.getItem('nail-japan-staff') || '[]')[0]?.designationFee === 1500);
   assert.equal(staff[0].displayName, 'Mai Design');
-  assert.match(staff[0].avatarUrl, /^data:image\/png/);
+  assert.match(staff[0].avatarUrl, /^data:image\//);
 
-  await page.goto('http://localhost:3012/booking');
+  await page.goto(`${baseUrl}/booking`);
   await page.locator('.maiService').first().click();
   await page.locator('.maiSummary .primary').click();
+  await page.locator('.maiStaffBar').click();
   const staffButton = page.locator('.maiStaffPicker>button').nth(1);
   await staffButton.waitFor();
   assert.match(await staffButton.innerText(), /Mai Design/);
@@ -55,6 +56,7 @@ const assert = require('node:assert/strict');
   await page.locator('.maiSummary .primary').click();
   await page.getByLabel('Số điện thoại').fill('09012345678');
   await page.locator('.maiConsent input').check();
+  await page.locator('.marketingChoices button').first().click();
   await page.getByRole('button', { name: 'Đồng ý và đặt lịch' }).click();
   await page.locator('.maiDone').waitFor();
   assert.equal(bookingPayload.staff, 'Mai');

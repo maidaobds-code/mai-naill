@@ -6,6 +6,7 @@ dist/
 release/
 vendor/playwright-browsers/
 coverage/
+artifacts/booking-qa/output/
 .codegraph/
 
 .env

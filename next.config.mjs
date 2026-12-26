@@ -2,6 +2,7 @@
 const nextConfig = {
   distDir: process.env.NEXT_DIST_DIR || ".next",
   poweredByHeader: false,
+  agentRules: false, // do not write AGENTS.md / CLAUDE.md when `next dev` runs
   reactStrictMode: true,
   async headers() {
     return [{ source: "/(.*)", headers: [

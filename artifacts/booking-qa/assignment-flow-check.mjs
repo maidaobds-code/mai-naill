@@ -39,39 +39,43 @@ globalThis.fetch = async (url, options = {}) => {
 
 const bookingRoute = await import('../../app/api/bookings/route.js');
 const assignmentRoute = await import('../../app/api/booking-assignment/route.js');
-const pending = { id: 'web-test-1', date: '2026-11-02', day: 2, start: '10:00', end: '11:00', customer: 'Test Customer', email: 'customer@example.com', language: 'vi', service: 'Gel Nail', staff: 'Chưa phân công', staffId: '', assignmentStatus: 'PENDING_ASSIGNMENT', approvalStatus: 'PENDING_OWNER_CONFIRMATION', status: 'CONFIRMED', source: 'direct', accessToken: 'a'.repeat(64) };
-const createResponse = await bookingRoute.POST(new Request('https://salon.example.com/api/bookings', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ bookings: [pending] }) }));
-const createResult = await createResponse.json();
-assert.equal(createResult.ok, true);
+const book = async (booking) => (await bookingRoute.POST(new Request('https://salon.example.com/api/bookings', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ bookings: [booking] }) }))).json();
+const base = { date: '2099-11-02', day: 2, start: '10:00', end: '11:00', language: 'vi', service: 'Gel Nail', staff: 'Chưa phân công', staffId: '', source: 'direct', status: 'CONFIRMED' };
+const saved = (id) => bookings.find((item) => item.id === id);
+
+// 1. Somebody is free: assigned at once, only the customer is emailed.
+assert.equal((await book({ ...base, id: 'web-test-1', customer: 'First Customer', email: 'first@example.com', accessToken: 'a'.repeat(64) })).ok, true);
+assert.equal(saved('web-test-1').staff, 'Mai');
+assert.equal(saved('web-test-1').approvalStatus, 'AUTO_ASSIGNED');
 assert.equal(emails.length, 1);
-assert.deepEqual(emails[0].to.sort(), ['manager@example.com', 'owner@example.com']);
-assert.match(emails[0].html, /Hủy lịch.*không nhận lại thông báo/);
-const token = decodeURIComponent(emails[0].html.match(/assign-booking\?token=([^"&]+)/)[1]);
+assert.deepEqual(emails[0].to, ['first@example.com']);
+assert.match(emails[0].html, /Hẹn bạn tại salon!/);
 
-const detailResponse = await assignmentRoute.GET(new Request(`https://salon.example.com/api/booking-assignment?token=${encodeURIComponent(token)}`));
-const detail = await detailResponse.json();
-assert.equal(detail.booking.id, pending.id);
+// 2. Nobody is free: the booking waits and the management gets the link.
+assert.equal((await book({ ...base, id: 'web-test-2', customer: 'Second Customer', email: 'second@example.com', accessToken: 'b'.repeat(64) })).ok, true);
+assert.equal(saved('web-test-2').assignmentStatus, 'PENDING_ASSIGNMENT');
+assert.equal(emails.length, 2);
+assert.deepEqual([...emails[1].to].sort(), ['manager@example.com', 'owner@example.com']);
+const token = decodeURIComponent(emails[1].html.match(/assign-booking\?token=([^"&]+)/)[1]);
+
+const detail = await (await assignmentRoute.GET(new Request(`https://salon.example.com/api/booking-assignment?token=${encodeURIComponent(token)}`))).json();
+assert.equal(detail.booking.id, 'web-test-2');
 assert.equal(detail.staff[0].name, 'Mai');
+assert.equal(detail.staff[0].busy, true);
+const assign = async () => { const response = await assignmentRoute.POST(new Request('https://salon.example.com/api/booking-assignment', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token, staffId: 'staff-1' }) })); return { status: response.status, ...await response.json() }; };
+assert.equal((await assign()).status, 409, 'a busy staff member cannot be double-booked');
+assert.equal(emails.length, 2);
 
-const assignResponse = await assignmentRoute.POST(new Request('https://salon.example.com/api/booking-assignment', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token, staffId: 'staff-1' }) }));
-const assigned = await assignResponse.json();
-assert.equal(assigned.ok, true);
-assert.equal(bookings[0].staff, 'Mai');
-assert.equal(bookings[0].assignmentStatus, 'ASSIGNED');
+// 3. The first customer cancels, so the owner can assign Mai; the customer is emailed.
+bookings = bookings.map((item) => item.id === 'web-test-1' ? { ...item, status: 'CANCELLED' } : item);
+assert.equal((await assign()).ok, true);
+assert.equal(saved('web-test-2').staff, 'Mai');
+assert.equal(saved('web-test-2').assignmentStatus, 'ASSIGNED');
+assert.equal(saved('web-test-2').approvalStatus, 'OWNER_CONFIRMED');
 assert.equal(emails.length, 3);
-assert.deepEqual(emails[1].to, ['mai@example.com']);
-assert.deepEqual(emails[2].to, ['customer@example.com']);
+assert.deepEqual(emails[2].to, ['second@example.com']);
 assert.match(emails[2].html, /Hẹn bạn tại salon!/);
 assert.doesNotMatch(emails[2].html, /Chọn nhân viên khác \/ Không chỉ định/);
-const alreadyAssigned = { id: 'web-test-2', date: '2026-11-02', day: 2, start: '12:00', end: '13:00', customer: 'Assigned Customer', service: 'Gel Nail', staff: 'Mai', staffId: 'staff-1', assignmentStatus: 'ASSIGNED', status: 'CONFIRMED', source: 'direct', accessToken: 'a'.repeat(64) };
-const assignedCreateResponse = await bookingRoute.POST(new Request('https://salon.example.com/api/bookings', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ bookings: [...bookings, alreadyAssigned] }) }));
-const assignedCreateResult = await assignedCreateResponse.json();
-assert.equal(assignedCreateResult.ok, true);
-assert.equal(emails.length, 4);
-assert.match(emails[3].html, /Chọn \/ đổi nhân viên/);
-assert.match(emails[3].html, /Nhân viên hiện tại:<\/strong> Mai/);
-console.log('pending booking -> owner and manager email PASS');
-console.log('signed assignment link -> staff selection PASS');
-console.log('Supabase booking update -> employee email PASS');
-console.log('normal customer confirmation -> full branded email PASS');
-console.log('preassigned booking -> Gmail choose/change staff button PASS');
+console.log('PASS free staff -> auto-assigned, customer confirmation only');
+console.log('PASS full salon -> pending, owner and manager get a signed assignment link');
+console.log('PASS double booking refused; owner assignment confirms the customer');

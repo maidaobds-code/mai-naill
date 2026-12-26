@@ -1,8 +1,8 @@
-const { chromium } = require('./node_modules/playwright');
+const { baseUrl, launchBrowser } = require('./ui-test-env.cjs');
 const assert = require('node:assert/strict');
 
 (async () => {
-  const browser = await chromium.launch({ channel: 'msedge', headless: true });
+  const browser = await launchBrowser();
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
   const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Tokyo' }).format(new Date());
   const day = Number(today.slice(-2));
@@ -18,7 +18,7 @@ const assert = require('node:assert/strict');
     return route.fulfill({ json: { ok: true, value: [] } });
   });
   const page = await context.newPage();
-  await page.goto('http://localhost:3012/');
+  await page.goto(`${baseUrl}/`);
   await page.getByText('Booking QA').waitFor();
   assert.match(await page.locator('.summaryPill').first().innerText(), new RegExp(today.replaceAll('-', '/')));
   assert.equal(await page.locator('.timelineBooking').count(), 1);

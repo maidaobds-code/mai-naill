@@ -9,8 +9,9 @@ assert.match(japanEmailTheme(new Date("2026-07-07T03:00:00Z")).name, /Tanabata/)
 const html = customerEmailLayout({ title: "Lịch hẹn", content: "<p>Xin chào</p>", settings, date: new Date("2026-11-23T03:00:00Z") });
 for (const value of ["Autumn", settings.salonName, settings.address, settings.phone, settings.email]) assert.ok(html.includes(value));
 const booking = { id: "b1", customer: "Yuki", date: "2026-11-27", start: "11:00", end: "12:00", service: "Nail", language: "ja" };
+// The confirmation uses the season of the day it is sent, so compare with today's theme.
 const confirmation = appointmentConfirmationEmail({ booking, settings, language: "ja" });
-for (const value of ["Autumn", settings.salonName, settings.address, settings.phone, settings.email]) assert.ok(confirmation.html.includes(value));
+for (const value of [japanEmailTheme().name, settings.salonName, settings.address, settings.phone, settings.email]) assert.ok(confirmation.html.includes(value));
 const thanks = thankYouMessage(booking, settings);
 for (const value of [settings.salonName, settings.address, settings.phone, settings.email]) assert.ok(thanks.html.includes(value));
 console.log("PASS seasonal customer email layouts and salon contact details");
