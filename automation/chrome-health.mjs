@@ -43,6 +43,20 @@ export async function cdpAlive(port, timeoutMs = 5000) {
   }
 }
 
+// A cold start on a busy PC (Windows maintenance, both bots starting) can take
+// far longer than the usual few seconds.
+export const CHROME_START_TIMEOUT_MS = 90_000;
+
+/** Waits until Chrome answers on its debug port; false once `timeoutMs` has passed. */
+export async function waitForCdp(port, { timeoutMs = CHROME_START_TIMEOUT_MS, intervalMs = 500 } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await cdpAlive(port, 2000)) return true;
+    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+  }
+  return false;
+}
+
 /** Kills every chrome.exe started with this exact profile directory. */
 export function killProfileChrome(profileDir, log = () => {}) {
   const target = path.resolve(profileDir);

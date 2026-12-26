@@ -34,6 +34,8 @@ let quitAlertHandled = false;
 const lastStopAlertAt = new Map();
 const STOP_ALERT_INTERVAL_MS = 30 * 60_000;
 const ALIVE_MARKER_INTERVAL_MS = 5 * 60_000;
+// Opening both Chromes at once makes each start slower; space them out.
+const WORKER_STAGGER_MS = 20_000;
 const hasSingleInstanceLock = app.requestSingleInstanceLock();
 if (!hasSingleInstanceLock) app.quit();
 app.on("second-instance", () => {
@@ -412,8 +414,12 @@ async function wakeFromRest() {
   for (let attempt = 1; attempt <= WAKE_ATTEMPTS; attempt += 1) {
     if (quitting || restState.resting) return;
     failures = [];
+    let startedOne = false;
     for (const name of names) {
       if (workers.has(name)) continue;
+      if (startedOne) await new Promise((resolve) => setTimeout(resolve, WORKER_STAGGER_MS));
+      if (quitting || restState.resting) return;
+      startedOne = true;
       try { await startWorker(name); }
       catch (error) { failures.push(`${name}: ${error?.message || error}`); }
     }
@@ -511,7 +517,11 @@ app.whenReady().then(() => {
   // During the nightly rest the morning restart starts the bots instead.
   if (config.autoStartBot) if (!launchedDuringRest) {
     startWorker("salonboard").catch((error) => mainWindow?.webContents.send("mapping:error", error.message));
-    startWorker("nailie").catch((error) => mainWindow?.webContents.send("mapping:error", error.message));
+    setTimeout(() => {
+      // Skip if the user pressed Stop, quit, or the nightly rest began meanwhile.
+      if (quitting || restState.resting || intentionallyStopped.has("nailie")) return;
+      startWorker("nailie").catch((error) => mainWindow?.webContents.send("mapping:error", error.message));
+    }, WORKER_STAGGER_MS);
   }
   app.on("activate", () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });

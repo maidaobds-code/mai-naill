@@ -17,6 +17,7 @@
     "test:task-guard": "node artifacts/booking-qa/task-guard-check.mjs",
     "test:expired-capacity": "node artifacts/booking-qa/expired-capacity-task-check.mjs",
     "test:refactor-safety": "node artifacts/booking-qa/refactor-safety-check.mjs",
+    "test:bot-slow-pc": "node artifacts/booking-qa/bot-slow-pc-check.mjs",
     "test:windows-autostart": "node artifacts/booking-qa/windows-autostart-check.mjs",
     "test:staff-sync": "node artifacts/booking-qa/staff-sync-check.mjs",
     "test:timeline-alignment": "node artifacts/booking-qa/timeline-alignment-check.mjs",

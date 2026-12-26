@@ -16,7 +16,7 @@ import { compactSalonboardName as compactName, salonboardStaffHeaderName as staf
 import { awaitTaskCompletion } from "./task-guard.mjs";
 import { detailFields, parseHotReservationText } from "./booking-details.mjs";
 import { createTieredScanPlanner, currentLoginCredentials, waitBeforeOperation as waitWithOperationDelay } from "./worker-utils.mjs";
-import { cdpAlive, clearProfileCaches, createFailureBackoff, killProfileChrome, lightweightChromeFlags, nightlyRecycleDue, recycleAndExit, rotateLog, startStallWatchdog } from "./chrome-health.mjs";
+import { CHROME_START_TIMEOUT_MS, cdpAlive, clearProfileCaches, createFailureBackoff, killProfileChrome, lightweightChromeFlags, nightlyRecycleDue, recycleAndExit, rotateLog, startStallWatchdog, waitForCdp } from "./chrome-health.mjs";
 
 const url = process.env.SALONBOARD_SCHEDULE_URL || "https://salonboard.com/login/";
 const loginUrl = "https://salonboard.com/login/";
@@ -789,7 +789,7 @@ async function reopenManagedSlot(page, task) {
 
 async function run() {
   await launchChrome();
-  const browser = await chromium.connectOverCDP(`http://127.0.0.1:${debugPort}`);
+  const browser = await chromium.connectOverCDP(`http://127.0.0.1:${debugPort}`, { timeout: CHROME_START_TIMEOUT_MS });
   const context = browser.contexts()[0];
   if (!context) throw new Error("Chrome CDP không có browser context");
   const page = context.pages().find((item) => item.url().includes("salonboard.com")) || context.pages()[0] || await context.newPage();
@@ -967,7 +967,9 @@ async function navigate(page) {
 
 run().catch((error) => {
   log("fatal worker error", error?.stack || error?.message || String(error));
-  process.exitCode = 1;
+  // The Chrome child keeps this process alive, so setting exitCode alone could
+  // leave a dead worker that the Bot Manager never restarts.
+  recycleAndExit({ profileDir, log, reason: "fatal worker error", code: 1 });
 });
 
 async function launchChrome() {
@@ -991,10 +993,7 @@ async function launchChrome() {
     ...lightweightChromeFlags(),
     loginUrl,
   ], { detached: false, windowsHide: false, stdio: "ignore" });
-  for (let attempt = 0; attempt < 60; attempt += 1) {
-    if (await cdpAlive(debugPort, 2000)) return child;
-    await new Promise((resolve) => setTimeout(resolve, 500));
-  }
+  if (await waitForCdp(debugPort)) return child;
   killProfileChrome(profileDir, log);
   throw new Error(`Chrome không mở được remote debugging port ${debugPort}`);
 }

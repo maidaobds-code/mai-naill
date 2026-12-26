@@ -15,7 +15,7 @@ import { awaitTaskCompletion } from "./task-guard.mjs";
 import { detailFields, nailieBookingDetails } from "./booking-details.mjs";
 import { isExpiredCapacityTask } from "../lib/syncTaskExpiry.js";
 import { cancelledAfterCompleteSweep, createTieredScanPlanner, currentLoginCredentials, dateKey, waitBeforeOperation as waitWithOperationDelay } from "./worker-utils.mjs";
-import { cdpAlive, clearProfileCaches, createFailureBackoff, killProfileChrome, lightweightChromeFlags, nightlyRecycleDue, recycleAndExit, rotateLog, startStallWatchdog } from "./chrome-health.mjs";
+import { CHROME_START_TIMEOUT_MS, cdpAlive, clearProfileCaches, createFailureBackoff, killProfileChrome, lightweightChromeFlags, nightlyRecycleDue, recycleAndExit, rotateLog, startStallWatchdog, waitForCdp } from "./chrome-health.mjs";
 
 const url = process.env.NAILIE_SCHEDULE_URL || `https://salon.nailie.jp/mysalon/staff-schedule?page=1&date=${dateKey()}&showBooking=true`;
 const profileDir = process.env.NAILIE_PROFILE_DIR || path.resolve(".nailie-profile");
@@ -379,7 +379,11 @@ function tokyoParts(value) {
 
 let loggedNailieFields = false;
 async function scanExternalBookings(page, date) {
-  const responsePromise = page.waitForResponse((response) => response.url().includes("/api/v1/bookings?page=1&limit=10000"), { timeout: 20_000 });
+  // The wait starts before the navigation, so it must outlast it (45 s + 20 s).
+  const responsePromise = page.waitForResponse((response) => response.url().includes("/api/v1/bookings?page=1&limit=10000"), { timeout: 65_000 });
+  // If page.goto fails first, nobody awaits this promise and its rejection
+  // would kill the worker. The await below still reports the error to run().
+  responsePromise.catch(() => {});
   await page.goto(`https://salon.nailie.jp/mysalon/staff-schedule?page=1&date=${date}&showBooking=true`, { waitUntil: "domcontentloaded", timeout: 45_000 });
   const response = await responsePromise;
   const payload = await response.json();
@@ -500,10 +504,7 @@ async function launchChrome() {
     ...lightweightChromeFlags(),
     url,
   ], { detached: false, windowsHide: false, stdio: "ignore" });
-  for (let attempt = 0; attempt < 60; attempt += 1) {
-    if (await cdpAlive(debugPort, 2000)) return child;
-    await new Promise((resolve) => setTimeout(resolve, 500));
-  }
+  if (await waitForCdp(debugPort)) return child;
   killProfileChrome(profileDir, log);
   throw new Error(`Nailie Chrome không mở được remote debugging port ${debugPort}`);
 }
@@ -525,7 +526,7 @@ async function navigateWithRetry(page) {
 
 async function run() {
   await launchChrome();
-  const browser = await chromium.connectOverCDP(`http://127.0.0.1:${debugPort}`);
+  const browser = await chromium.connectOverCDP(`http://127.0.0.1:${debugPort}`, { timeout: CHROME_START_TIMEOUT_MS });
   const context = browser.contexts()[0];
   if (!context) throw new Error("Nailie Chrome CDP không có browser context");
   let page = context.pages().find((item) => !item.isClosed() && item.url().includes("salon.nailie.jp")) || await context.newPage();
@@ -610,5 +611,7 @@ async function run() {
 
 run().catch((error) => {
   log("fatal worker error", error?.stack || error?.message || String(error));
-  process.exitCode = 1;
+  // The Chrome child keeps this process alive, so setting exitCode alone could
+  // leave a dead worker that the Bot Manager never restarts.
+  recycleAndExit({ profileDir, log, reason: "fatal worker error", code: 1 });
 });
